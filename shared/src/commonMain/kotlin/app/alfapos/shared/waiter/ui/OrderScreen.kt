@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Restaurant
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
@@ -64,6 +65,7 @@ fun OrderScreen(state: WaiterState, table: TableCard) {
     val detail = state.detail
     var notesOpen by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<CartLine?>(null) }
+    var moving by remember { mutableStateOf<OrderLine?>(null) }
     LaunchedEffect(table.id) { state.loadOrder(table) }
 
     Column(Modifier.fillMaxSize().background(Palette.Page).systemBarsPadding()) {
@@ -71,7 +73,10 @@ fun OrderScreen(state: WaiterState, table: TableCard) {
             table.name,
             detail?.let { "Açıq hesab: ${money(it.total)}" } ?: if (table.busy) "Hesab yüklənir..." else "Boş masa",
             onBack = { state.back() },
-        )
+        ) {
+            // Masanın bütün hesabı başqa masaya (kassanın "Masanı köçür"-ü)
+            if (detail?.tableId != null && !state.sending) PhoneIcon(Icons.Filled.SwapHoriz, "Masanı köçür") { state.startTransfer() }
+        }
         state.error?.let { Banner(it, error = true) }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
@@ -94,7 +99,9 @@ fun OrderScreen(state: WaiterState, table: TableCard) {
             }
             if (detail != null) {
                 item(key = "previous") { PreviousHeader(detail) }
-                items(detail.lines, key = { "p${it.id}" }) { line -> PreviousRow(line) }
+                items(detail.lines, key = { "p${it.id}" }) { line ->
+                    PreviousRow(line, onClick = if (line.cancelled || line.id <= 0 || state.sending) null else ({ moving = line }))
+                }
             }
             item(key = "bottom") { Box(Modifier.height(6.dp)) }
         }
@@ -129,6 +136,9 @@ fun OrderScreen(state: WaiterState, table: TableCard) {
     }
     editing?.let { line ->
         NoteDialog("${line.name}: qeyd", line.notes, 100, placeholder = "Məs. acı olmasın", onDismiss = { editing = null }) { cart.setNotes(line, it) }
+    }
+    moving?.let { line ->
+        MoveDialog(line, onDismiss = { moving = null }) { quantity -> moving = null; state.startMoveItem(line, quantity) }
     }
 }
 
@@ -182,12 +192,13 @@ private fun PreviousHeader(detail: OrderDetail) {
     }
 }
 
-/** Masada artıq verilmiş məhsul: yalnız baxış (ləğv, hədiyyə kassadadır). Ləğv olunan üstündən xətlə. */
+/** Masada artıq verilmiş məhsul (ləğv, hədiyyə kassadadır). Ləğv olunan üstündən xətlə. Toxunanda başqa masaya köçürmə. */
 @Composable
-private fun PreviousRow(line: OrderLine) {
+private fun PreviousRow(line: OrderLine, onClick: (() -> Unit)?) {
     val strike = if (line.cancelled) TextDecoration.LineThrough else null
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.Zinc50).border(1.dp, Palette.Zinc100, RoundedCornerShape(12.dp)).padding(10.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.Zinc50).border(1.dp, Palette.Zinc100, RoundedCornerShape(12.dp))
+            .let { if (onClick != null) it.clickable(onClickLabel = "Köçür", onClick = onClick) else it }.padding(10.dp).testTag("line_${line.id}"),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
@@ -224,6 +235,35 @@ private fun NoteDialog(title: String, value: String, max: Int, placeholder: Stri
             )
         },
         confirmButton = { TextButton(onClick = { onSave(text.trim()); onDismiss() }) { Text("Yadda saxla", fontWeight = FontWeight.Bold, fontSize = 16.sp) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Bağla", fontSize = 16.sp) } },
+        containerColor = Color.White,
+    )
+}
+
+/** Məhsulun başqa masaya köçürülməsi (kassanın ReturnDialog-undakı "Başqa masaya köçür"): neçə ədəd köçür. */
+@Composable
+private fun MoveDialog(line: OrderLine, onDismiss: () -> Unit, onMove: (Int) -> Unit) {
+    var quantity by remember { mutableStateOf(line.quantity) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(line.name, fontWeight = FontWeight.Black, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                line.detail?.let { Text(it, fontSize = 14.sp, color = Palette.Zinc500) }
+                Text("Neçə ədəd köçürülsün?", fontSize = 16.sp, color = Palette.Zinc700)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    QtyButton(Icons.Filled.Remove, "Azalt", enabled = quantity > 1) { quantity-- }
+                    Text(
+                        "$quantity", fontSize = 24.sp, fontWeight = FontWeight.Black, color = Palette.Brand700, textAlign = TextAlign.Center,
+                        modifier = Modifier.widthIn(min = 56.dp).testTag("move_quantity"),
+                    )
+                    QtyButton(Icons.Filled.Add, "Artır", enabled = quantity < line.quantity) { quantity++ }
+                    Text(" / ${line.quantity}", fontSize = 16.sp, color = Palette.Zinc500)
+                }
+                SecondaryButton("Başqa masaya köçür", Modifier.fillMaxWidth(), icon = Icons.Filled.SwapHoriz) { onMove(quantity) }
+            }
+        },
+        confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("Bağla", fontSize = 16.sp) } },
         containerColor = Color.White,
     )

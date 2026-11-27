@@ -280,7 +280,118 @@ class OrdersTest {
         assertTrue(cart.lines.isEmpty())
     }
 
+    @Test
+    fun move_item_posts_target_and_quantity() = runTest {
+        var request: HttpRequestData? = null
+        val orders = WaiterOrders(api { request = it; """{"message":"Köçürüldü.","to_table_id":7,"slip_url":"x"}""" })
+        val message = orders.moveItem(itemId = 5, toTableId = 7, quantity = 2)
+        assertEquals("Köçürüldü.", message)
+        val sent = request!!
+        assertEquals(HttpMethod.Post, sent.method)
+        assertEquals("/dashboard/orders/items/5/move", sent.url.encodedPath)
+        assertEquals(7, body(sent)["to_table_id"].long)
+        assertEquals(2, body(sent)["quantity"].long)
+    }
+
+    @Test
+    fun transfer_posts_both_tables() = runTest {
+        var request: HttpRequestData? = null
+        val orders = WaiterOrders(api { request = it; """{"message":"Masa 3 → Masa 7 köçürüldü.","to_table_id":7}""" })
+        val message = orders.transfer(fromTableId = 3, toTableId = 7)
+        assertEquals("Masa 3 → Masa 7 köçürüldü.", message)
+        val sent = request!!
+        assertEquals(HttpMethod.Post, sent.method)
+        assertEquals("/dashboard/orders/transfer", sent.url.encodedPath)
+        assertEquals(3, body(sent)["from_table_id"].long)
+        assertEquals(7, body(sent)["to_table_id"].long)
+    }
+
+    @Test
+    fun calls_parse_pending_waiter_calls() = runTest {
+        var path = ""
+        val orders = WaiterOrders(api { path = it.url.encodedPath; CALLS })
+        val calls = orders.calls()
+        assertEquals("/dashboard/waiter-calls", path)
+        assertEquals(listOf(WaiterCall("a1b2", 3, "Masa 3", "Zal", "12:40", 2)), calls)
+    }
+
+    @Test
+    fun ack_posts_call_ids() = runTest {
+        var request: HttpRequestData? = null
+        val orders = WaiterOrders(api { request = it; """{"message":"Bağlandı."}""" })
+        orders.ack(listOf("a1b2", "c3d4"))
+        val sent = request!!
+        assertEquals(HttpMethod.Post, sent.method)
+        assertEquals("/dashboard/waiter-calls/ack", sent.url.encodedPath)
+        // Server çağırışın id-sini sətir kimi yoxlayır (WaiterCallController: ids.* string)
+        assertEquals(listOf("a1b2", "c3d4"), body(sent)["ids"].items.map { it.str })
+    }
+
+    @Test
+    fun reservations_of_a_day_in_local_time() = runTest {
+        var url = ""
+        val orders = WaiterOrders(api { url = it.url.encodedPath + "?" + it.url.encodedQuery; RESERVATIONS }, offsetMinutes = { 240 })
+        val day = orders.reservationDay("2026-11-17")
+        assertEquals("/dashboard/reservations?date=2026-11-17", url)
+        // Server UTC verir: Bakı (+4) vaxtı ilə 15:30 → 19:30
+        assertEquals(
+            Reservation(9, "Nigar", "+994501112233", 3, "Zal · Masa 3", "2026-11-17", "19:30", 4, "booked", "Ad günü"),
+            day.reservations[0],
+        )
+        assertEquals("masa seçilməyib", day.reservations[1].tableLabel)
+        assertEquals(listOf(ReservationTable(3, "Zal · Masa 3", 2, listOf(Booking(9, "2026-11-17", "19:30", "Nigar")))), day.tables)
+        assertEquals(day.reservations, orders.reservations("2026-11-17"))
+    }
+
+    @Test
+    fun save_reservation_posts_the_kassa_form() = runTest {
+        val requests = mutableListOf<HttpRequestData>()
+        val orders = WaiterOrders(api { requests += it; """{"ok":true,"message":"Rezerv əlavə edildi."}""" })
+        val draft = ReservationDraft("  Nigar ", " ", 3, "2026-11-17", "19:30", 4, "booked", "")
+        assertEquals("Rezerv əlavə edildi.", orders.saveReservation(null, draft))
+        orders.saveReservation(9, draft.copy(status = "arrived"))
+        assertEquals(HttpMethod.Post, requests[0].method)
+        assertEquals("/dashboard/reservations", requests[0].url.encodedPath)
+        val b = body(requests[0])
+        assertEquals("Nigar", b["customer_name"].str)
+        assertTrue(b["phone"].isNull)
+        assertEquals(3, b["store_table_id"].long)
+        assertEquals("2026-11-17 19:30", b["reserved_at"].str)
+        assertEquals(4, b["people"].long)
+        assertEquals("booked", b["status"].str)
+        assertTrue(b["notes"].isNull)
+        assertEquals(HttpMethod.Put, requests[1].method)
+        assertEquals("/dashboard/reservations/9", requests[1].url.encodedPath)
+        assertEquals("arrived", body(requests[1])["status"].str)
+    }
+
+    @Test
+    fun dates_shift_across_months_and_years() {
+        assertEquals("2027-01-01", Dates.shift("2026-12-31", 1))
+        assertEquals("2024-02-29", Dates.shift("2024-03-01", -1))
+        assertEquals("2026-11-17" to "19:30", Dates.local("2026-11-17T15:30:00.000000Z") { 240 })
+        assertEquals("2026-11-18" to "01:15", Dates.local("2026-11-17T21:15:00Z") { 240 })
+        assertNull(Dates.local("bad") { 0 })
+        assertEquals("Bu gün", Dates.title("2026-11-17", "2026-11-17"))
+        assertEquals("Sabah", Dates.title("2026-11-18", "2026-11-17"))
+        assertEquals("20.11.2026", Dates.title("2026-11-20", "2026-11-17"))
+    }
+
     companion object {
+        val CALLS = """{"calls":[{"id":"a1b2","table_id":3,"table":"Zal · Masa 3","title":"Masa 3","floor":"Zal","time":"12:40","minutes":2}]}"""
+
+        val RESERVATIONS = """
+            {"view":"reservations.index","data":{
+              "reservations":{"current_page":1,"last_page":1,"data":[
+                {"id":9,"customer_name":"Nigar","phone":"+994501112233","store_table_id":3,"reserved_at":"2026-11-17T15:30:00.000000Z","people":4,"status":"booked","notes":"Ad günü",
+                 "table":{"id":3,"title":"Masa 3","floor":"Zal"}},
+                {"id":10,"customer_name":"Elvin","phone":null,"store_table_id":null,"reserved_at":"2026-11-17T16:00:00.000000Z","people":2,"status":"cancelled","notes":null,"table":null}
+              ]},
+              "plan":[{"id":3,"title":"Masa 3","floor":"Zal","label":"Zal · Masa 3","seats":2,"x":null,"y":null,
+                "reservations":[{"id":9,"date":"2026-11-17","time":"19:30","name":"Nigar","today":true,"day":"17.11"}]}]
+            }}
+        """.trimIndent()
+
         val KABAB = MenuItem(
             20, "Kabab", 1000, 1, halfPrice = 600,
             variants = listOf(Option(201, "Adi", 1000), Option(202, "Böyük", 1600)),

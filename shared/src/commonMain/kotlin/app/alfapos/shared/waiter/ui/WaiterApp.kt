@@ -30,14 +30,20 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Computer
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,25 +70,34 @@ import app.alfapos.shared.net.Offline
 import app.alfapos.shared.net.SessionExpired
 import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
+import app.alfapos.shared.waiter.Dates
+import app.alfapos.shared.waiter.ItemMove
 import app.alfapos.shared.waiter.MenuItem
 import app.alfapos.shared.waiter.OrderDetail
+import app.alfapos.shared.waiter.OrderLine
+import app.alfapos.shared.waiter.Reservation
+import app.alfapos.shared.waiter.ReservationDay
+import app.alfapos.shared.waiter.ReservationDraft
 import app.alfapos.shared.waiter.Seating
 import app.alfapos.shared.waiter.Staff
 import app.alfapos.shared.waiter.TableCard
 import app.alfapos.shared.waiter.WaiterAuth
+import app.alfapos.shared.waiter.WaiterCall
 import app.alfapos.shared.waiter.WaiterCart
 import app.alfapos.shared.waiter.WaiterMenu
 import app.alfapos.shared.waiter.WaiterOrders
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/** Ofisiant tətbiqinin ekranları: qoşulma kodu, PIN, masalar, masanın hesabı, menyu. */
+/** Ofisiant tətbiqinin ekranları: qoşulma kodu, PIN, masalar, masanın hesabı, menyu, çağırışlar, rezervlər. */
 sealed interface WaiterScreen {
     data object Pair : WaiterScreen
     data object Pin : WaiterScreen
     data object Tables : WaiterScreen
     data class Order(val table: TableCard) : WaiterScreen
     data class Menu(val table: TableCard) : WaiterScreen
+    data object Calls : WaiterScreen
+    data object Reservations : WaiterScreen
 }
 
 /**
@@ -93,7 +108,7 @@ sealed interface WaiterScreen {
  */
 class WaiterState(
     private val auth: WaiterAuth,
-    store: ConnectionStore,
+    private val store: ConnectionStore,
     val deviceName: String = "Ofisiant telefonu",
     val appVersion: String = "1.0.0",
 ) {
@@ -145,6 +160,34 @@ class WaiterState(
     /** Menyuda açıq seçim pəncərəsi (variant, əlavə, yarım porsiya): "geri" əvvəl onu bağlayır. */
     var picker: MenuItem? by mutableStateOf(null)
 
+    /** Məhsul köçürmə rejimi (Masalar ekranında hədəf masaya toxunulur). */
+    var moving: ItemMove? by mutableStateOf(null)
+        private set
+
+    /** "Masanı köçür" rejimi: köçürülən masa. */
+    var transferring: TableCard? by mutableStateOf(null)
+        private set
+
+    /** Köçürmədə seçilmiş dolu masa: hesabların birləşməsi soruşulur. */
+    var merging: TableCard? by mutableStateOf(null)
+        private set
+
+    /** Cavabsız ofisiant çağırışları (Masalar ekranında 5 saniyədən bir yoxlanır). */
+    var calls: List<WaiterCall> by mutableStateOf(emptyList())
+        private set
+
+    /** Rezervlər: seçilmiş gün, o günün siyahısı və açıq forma (yeni rezervdə id null). */
+    var reservationDate: String by mutableStateOf(Dates.today())
+        private set
+    var reservationDay: ReservationDay? by mutableStateOf(null)
+        private set
+    var reservationDraft: ReservationDraft? by mutableStateOf(null)
+    var reservationId: Long? by mutableStateOf(null)
+        private set
+
+    /** Rezervlər bölməsi yalnız RESERVATIONS icazəsi ilə (server də `scope:RESERVATIONS` yoxlayır). */
+    val canReserve: Boolean get() = staff?.scopes?.contains("RESERVATIONS") == true
+
     /** Sorğunu icra edir; xətanı vəziyyətə çevirir və null qaytarır. Sonrakı ekranlar da bunu işlədir. */
     suspend fun <T> guarded(block: suspend () -> T): T? {
         running++
@@ -187,6 +230,7 @@ class WaiterState(
             if (staff?.id != user.id) cart.clear()
             staff = user
             menu = WaiterMenu.from(auth.bootstrap)
+            clearModes()
             tables = emptyList()
             notice = null
             screen = WaiterScreen.Tables
@@ -201,6 +245,10 @@ class WaiterState(
         tables = emptyList()
         detail = null
         cart.clear()
+        clearModes()
+        calls = emptyList()
+        reservationDay = null
+        reservationDraft = null
         screen = WaiterScreen.Pin
     }
 
@@ -266,6 +314,9 @@ class WaiterState(
             if (cart.lines.isNotEmpty()) leaving = true else toTables()
             true
         }
+        WaiterScreen.Tables -> if (moving != null || transferring != null) { clearModes(); true } else false
+        WaiterScreen.Calls -> { toTables(); true }
+        WaiterScreen.Reservations -> { if (reservationDraft != null) reservationDraft = null else toTables(); true }
         else -> false
     }
 
@@ -280,7 +331,7 @@ class WaiterState(
         toTables()
     }
 
-    private fun toTables() {
+    fun toTables() {
         error = null
         detail = null
         screen = WaiterScreen.Tables
@@ -307,6 +358,180 @@ class WaiterState(
         detail = null
         screen = WaiterScreen.Tables
         refreshTables(quiet = true)
+    }
+
+    // ---- Köçürmələr (kassanın Kassa.startMoveItem / startTransfer) ----
+
+    /** Hesabdakı məhsulun seçilmiş sayı başqa masaya: Masalar ekranı köçürmə rejimində açılır. */
+    fun startMoveItem(line: OrderLine, quantity: Int) {
+        val table = (screen as? WaiterScreen.Order)?.table ?: return
+        transferring = null
+        moving = ItemMove(line.id, line.name, quantity.coerceIn(1, maxOf(1, line.quantity)), detail?.tableId ?: table.id)
+        toTables()
+    }
+
+    /** Masanın bütün hesabı başqa masaya. */
+    fun startTransfer() {
+        val table = (screen as? WaiterScreen.Order)?.table ?: return
+        moving = null
+        transferring = table
+        toTables()
+    }
+
+    fun clearModes() {
+        moving = null
+        transferring = null
+        merging = null
+    }
+
+    /**
+     * Masaya toxunuş. Məhsul köçürmədə dolu masa da təsdiqsiz seçilir (hesabına əlavə olunur, kassa kimi);
+     * masa köçürmədə dolu masa hesabları birləşdirir, ona görə əvvəl soruşulur. Adi rejimdə masanın hesabı açılır.
+     */
+    suspend fun tapTable(table: TableCard) {
+        val move = moving
+        val from = transferring
+        when {
+            move != null -> if (table.id == move.fromTableId) error = "Məhsul artıq bu masadadır — başqa masa seçin." else moveTo(move, table)
+            from != null -> when {
+                table.id == from.id -> error = "Bu masa köçürülür — başqa masa seçin."
+                table.busy -> merging = table
+                else -> transferTo(from, table)
+            }
+            else -> openTable(table)
+        }
+    }
+
+    fun cancelMerge() {
+        merging = null
+    }
+
+    suspend fun confirmMerge() {
+        val target = merging ?: return
+        val from = transferring ?: return
+        merging = null
+        transferTo(from, target)
+    }
+
+    private suspend fun moveTo(move: ItemMove, target: TableCard) {
+        val message = guarded { orders().moveItem(move.itemId, target.id, move.quantity) } ?: return
+        moving = null
+        notice = message
+        refreshTables(quiet = true)
+    }
+
+    private suspend fun transferTo(from: TableCard, target: TableCard) {
+        val message = guarded { orders().transfer(from.id, target.id) } ?: return
+        transferring = null
+        notice = message
+        refreshTables(quiet = true)
+    }
+
+    // ---- Ofisiant çağırışları ----
+
+    /** Fon yoxlaması: xəta ekrana çıxmır, köhnə siyahı qalır (kassa kimi). Sessiya bitibsə PIN açılır. */
+    suspend fun pollCalls() {
+        try {
+            calls = orders().calls()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SessionExpired) {
+            screen = WaiterScreen.Pin
+            error = e.message
+        } catch (_: Exception) {
+            // Növbəti yoxlamada yenə cəhd olunur
+        }
+    }
+
+    fun openCalls() {
+        clearModes()
+        error = null
+        screen = WaiterScreen.Calls
+    }
+
+    /** "Gördüm": çağırışlar hamı üçün bağlanır; siyahıdan dərhal çıxır. */
+    suspend fun ackCalls(done: List<WaiterCall>) {
+        val ids = done.map { it.id }.toSet()
+        calls = calls.filter { it.id !in ids }
+        guarded { orders().ack(ids.toList()) }
+    }
+
+    // ---- Rezervlər ----
+
+    fun openReservations() {
+        if (!canReserve) return
+        clearModes()
+        error = null
+        notice = null
+        reservationDraft = null
+        reservationDate = Dates.today()
+        reservationDay = null
+        screen = WaiterScreen.Reservations
+    }
+
+    suspend fun loadReservations() {
+        val date = reservationDate
+        val day = guarded { orders().reservationDay(date) } ?: return
+        if (date == reservationDate) reservationDay = day
+    }
+
+    suspend fun showReservationsOf(date: String) {
+        reservationDate = date
+        reservationDay = null
+        loadReservations()
+    }
+
+    fun newReservation() {
+        val (day, time) = Dates.nextHour()
+        reservationId = null
+        error = null
+        reservationDraft = ReservationDraft.new(if (reservationDate == Dates.today()) day else reservationDate, time)
+    }
+
+    fun editReservation(reservation: Reservation) {
+        reservationId = reservation.id
+        error = null
+        reservationDraft = reservation.draft()
+    }
+
+    suspend fun saveReservation() {
+        val draft = reservationDraft ?: return
+        if (draft.customerName.isBlank()) {
+            error = "Müştərinin adını yazın."
+            return
+        }
+        val message = guarded { orders().saveReservation(reservationId, draft) } ?: return
+        notice = message
+        reservationDraft = null
+        reservationId = null
+        loadReservations()
+    }
+
+    suspend fun setReservationStatus(reservation: Reservation, status: String) {
+        val message = guarded { orders().saveReservation(reservation.id, reservation.draft().copy(status = status)) } ?: return
+        notice = message
+        loadReservations()
+    }
+
+    suspend fun deleteReservation() {
+        val id = reservationId ?: return
+        guarded { orders().deleteReservation(id) } ?: return
+        notice = "Rezerv silindi."
+        reservationDraft = null
+        reservationId = null
+        loadReservations()
+    }
+
+    // ---- Bağlantı ----
+
+    /** "Bağlantını dəyiş": işçi çıxır, saxlanmış qoşulma silinir, qoşma ekranı açılır (yeni kod lazımdır). */
+    suspend fun changeConnection() {
+        logout()
+        store.clear()
+        shop = ""
+        serverLabel = ""
+        error = null
+        screen = WaiterScreen.Pair
     }
 
     companion object {
@@ -358,6 +583,8 @@ fun WaiterApp(state: WaiterState) {
             WaiterScreen.Tables -> TablesScreen(state)
             is WaiterScreen.Order -> OrderScreen(state, screen.table)
             is WaiterScreen.Menu -> MenuScreen(state, screen.table)
+            WaiterScreen.Calls -> CallsScreen(state)
+            WaiterScreen.Reservations -> ReservationsScreen(state)
         }
     }
 }
@@ -579,6 +806,39 @@ fun PinScreen(state: WaiterState) {
             Spacer(Modifier.weight(1f))
             Text("v${state.appVersion} · Kvadrat LLC", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White.copy(alpha = 0.4f))
         }
+        PinMenu(state, Modifier.align(Alignment.TopEnd).padding(4.dp))
+    }
+}
+
+/** PIN ekranının menyusu: "Bağlantını dəyiş" — təsdiqdən sonra telefon restorandan ayrılır, qoşma ekranı açılır. */
+@Composable
+private fun PinMenu(state: WaiterState, modifier: Modifier) {
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf(false) }
+    Box(modifier) {
+        PhoneIcon(Icons.Filled.MoreVert, "Menyu", tint = Color.White.copy(alpha = 0.7f)) { open = true }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Color.White) {
+            DropdownMenuItem(
+                text = { Text("Bağlantını dəyiş", fontSize = 16.sp) },
+                leadingIcon = { Icon(Icons.Filled.LinkOff, null, tint = Palette.Zinc700) },
+                onClick = { open = false; confirm = true },
+            )
+        }
+    }
+    if (confirm) {
+        AlertDialog(
+            onDismissRequest = { confirm = false },
+            title = { Text("Bağlantını dəyiş", fontWeight = FontWeight.Black) },
+            text = { Text("Telefon restorandan ayrılacaq. Yenidən qoşmaq üçün yeni kod lazımdır.", fontSize = 16.sp) },
+            confirmButton = {
+                TextButton(onClick = { confirm = false; scope.launch { state.changeConnection() } }) {
+                    Text("Ayrıl", color = Palette.Red600, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                }
+            },
+            dismissButton = { TextButton(onClick = { confirm = false }) { Text("Ləğv et", fontSize = 16.sp) } },
+            containerColor = Color.White,
+        )
     }
 }
 

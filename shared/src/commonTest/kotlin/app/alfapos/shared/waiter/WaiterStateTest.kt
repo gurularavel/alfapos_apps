@@ -31,18 +31,25 @@ class WaiterStateTest {
     private var orderResponse = """{"order":{"id":90,"token_no":1}}"""
     private val sent = mutableListOf<J>()
     private var postOffline = false
+    private var bootstrap = BOOTSTRAP
+    private var calls = """{"calls":[{"id":"a1b2","table_id":3,"title":"Masa 3","floor":"Zal","time":"12:40","minutes":2}]}"""
+    private val posts = mutableListOf<Pair<String, J>>()
 
     private val engine = MockEngine { request ->
         when (request.url.encodedPath) {
             "/native/login" -> respond("""{"user":{"id":7,"name":"Aysel"}}""", HttpStatusCode.OK, json)
-            "/native/bootstrap" -> respond(BOOTSTRAP, HttpStatusCode.OK, json)
+            "/native/bootstrap" -> respond(bootstrap, HttpStatusCode.OK, json)
             "/dashboard/orders/board" -> respond(board, HttpStatusCode.OK, json)
             "/dashboard/pos/orders" -> {
                 sent += J.parse((request.body as TextContent).text)
                 if (postOffline) throw Exception("connection reset")
                 respond(orderResponse, HttpStatusCode.OK, json)
             }
-            else -> respond("{}", HttpStatusCode.OK, json)
+            "/dashboard/waiter-calls" -> respond(calls, HttpStatusCode.OK, json)
+            else -> {
+                if (request.method.value == "POST") posts += request.url.encodedPath to J.parse((request.body as TextContent).text)
+                respond("""{"message":"Köçürüldü."}""", HttpStatusCode.OK, json)
+            }
         }
     }
 
@@ -153,7 +160,111 @@ class WaiterStateTest {
         assertEquals(sent[0]["client_uuid"].str, sent[1]["client_uuid"].str)
     }
 
+    private fun posted(path: String): List<J> = posts.filter { it.first == path }.map { it.second }
+
+    @Test
+    fun reservations_hidden_without_scope() = runTest {
+        val state = loggedIn()
+        assertFalse(state.canReserve)
+        state.openReservations()
+        assertEquals(WaiterScreen.Tables, state.screen)
+
+        bootstrap = BOOTSTRAP.replace("\"scopes\":[\"ORDERS\"]", "\"scopes\":[\"ORDERS\",\"RESERVATIONS\"]")
+        val allowed = loggedIn()
+        assertTrue(allowed.canReserve)
+        allowed.openReservations()
+        assertEquals(WaiterScreen.Reservations, allowed.screen)
+    }
+
+    @Test
+    fun moving_item_to_busy_table_posts_without_confirmation() = runTest {
+        board = BOARD_BOTH
+        val state = loggedIn()
+        state.openTable(state.table(3))
+        state.loadOrder(state.table(3))
+        state.startMoveItem(state.detail!!.lines.first(), quantity = 1)
+        assertEquals(WaiterScreen.Tables, state.screen)
+        assertEquals(ItemMove(1, "Plov", 1, 3), state.moving)
+
+        // Mənbə masaya toxunmaq: sorğu getmir
+        state.tapTable(state.table(3))
+        assertEquals("Məhsul artıq bu masadadır — başqa masa seçin.", state.error)
+        assertTrue(posted("/dashboard/orders/items/1/move").isEmpty())
+
+        // Dolu masa: təsdiqsiz həmin hesaba əlavə olunur
+        state.tapTable(state.table(1))
+        val body = posted("/dashboard/orders/items/1/move").single()
+        assertEquals(1, body["to_table_id"].long)
+        assertEquals(1, body["quantity"].long)
+        assertNull(state.moving)
+        assertEquals("Köçürüldü.", state.notice)
+        assertEquals(WaiterScreen.Tables, state.screen)
+    }
+
+    @Test
+    fun transfer_to_busy_table_asks_to_merge_first() = runTest {
+        board = BOARD_BOTH
+        val state = loggedIn()
+        state.openTable(state.table(3))
+        state.loadOrder(state.table(3))
+        state.startTransfer()
+        assertEquals(3L, state.transferring?.id)
+
+        state.tapTable(state.table(1))
+        assertEquals(1L, state.merging?.id)
+        assertTrue(posted("/dashboard/orders/transfer").isEmpty())
+
+        state.confirmMerge()
+        val body = posted("/dashboard/orders/transfer").single()
+        assertEquals(3, body["from_table_id"].long)
+        assertEquals(1, body["to_table_id"].long)
+        assertNull(state.transferring)
+        assertNull(state.merging)
+    }
+
+    @Test
+    fun transfer_to_free_table_goes_at_once_and_back_cancels_mode() = runTest {
+        board = BOARD_T3
+        val state = loggedIn()
+        state.openTable(state.table(3))
+        state.loadOrder(state.table(3))
+        state.startTransfer()
+        assertTrue(state.back())
+        assertNull(state.transferring)
+
+        state.openTable(state.table(3))
+        state.loadOrder(state.table(3))
+        state.startTransfer()
+        state.tapTable(state.table(1))
+        assertEquals(1, posted("/dashboard/orders/transfer").single()["to_table_id"].long)
+    }
+
+    @Test
+    fun waiter_calls_poll_and_ack() = runTest {
+        val state = loggedIn()
+        state.pollCalls()
+        assertEquals(listOf("a1b2"), state.calls.map { it.id })
+        state.ackCalls(state.calls)
+        assertEquals(listOf("a1b2"), posted("/dashboard/waiter-calls/ack").single()["ids"].items.map { it.str })
+        assertTrue(state.calls.isEmpty())
+    }
+
+    @Test
+    fun change_connection_forgets_device_and_opens_pair() = runTest {
+        val state = loggedIn()
+        state.changeConnection()
+        assertNull(store.load())
+        assertEquals(WaiterScreen.Pair, state.screen)
+        assertNull(state.staff)
+        assertEquals("", state.shop)
+        assertTrue(posted("/native/logout").isNotEmpty())
+    }
+
     companion object {
+        /** Masa 1 (saatla) və Masa 3 dolu. Getter: aşağıdakı sabitlərdən sonra hesablanır. */
+        val BOARD_BOTH: String
+            get() = "[" + BOARD_T1.trim().removeSurrounding("[", "]") + "," + BOARD_T3.trim().removeSurrounding("[", "]") + "]"
+
         val BOOTSTRAP = """
             {"user":{"id":7,"name":"Aysel","scopes":["ORDERS"],"is_admin":false},
              "hourly":{"firstHour":5,"nextHour":3},

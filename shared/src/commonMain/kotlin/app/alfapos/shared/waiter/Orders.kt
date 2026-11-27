@@ -7,6 +7,7 @@ import androidx.compose.runtime.setValue
 import app.alfapos.shared.net.ApiClient
 import app.alfapos.shared.net.ApiError
 import app.alfapos.shared.net.J
+import app.alfapos.shared.utcOffsetMinutes
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
@@ -204,11 +205,122 @@ class Board(val tables: List<TableCard>, private val groups: List<J>) {
 }
 
 /**
+ * Masadan ofisiant çağırışı (QR menyu; serverdə WaiterCalls::pendingFor). `id` sətirdir: server ack-da `ids.*`-i
+ * sətir kimi yoxlayır. `minutes` — neçə dəqiqədir gözləyir.
+ */
+data class WaiterCall(val id: String, val tableId: Long?, val title: String, val floor: String?, val time: String, val minutes: Long)
+
+/** Başqa masaya köçürülən məhsul (kassanın ItemMove-u): seçilən say, mənbə masa. */
+data class ItemMove(val itemId: Long, val title: String, val quantity: Int, val fromTableId: Long?)
+
+/** Rezervin statusları (Reservation::STATUSES, kassanın STATUSES-i). */
+val RESERVATION_STATUSES = listOf("booked" to "Rezerv", "arrived" to "Gəldi", "cancelled" to "Ləğv")
+
+/** Rezerv (dashboard/reservations): `date` və `time` telefonun yerli vaxtı ilə, `table` — "Zal · Masa 3". */
+data class Reservation(
+    val id: Long, val customerName: String, val phone: String?, val tableId: Long?, val table: String?,
+    val date: String, val time: String, val people: Int, val status: String, val notes: String?,
+) {
+    val tableLabel: String get() = table ?: "masa seçilməyib"
+
+    /** PUT tam forma gözləyir: status dəyişəndə qalan sahələr olduğu kimi gedir. */
+    fun draft() = ReservationDraft(customerName, phone.orEmpty(), tableId, date, time, people, status, notes.orEmpty())
+}
+
+/** Masanın gələcək rezervi (plan → reservations): toqquşma xəbərdarlığı üçün. */
+data class Booking(val id: Long, val date: String, val time: String, val name: String)
+
+/** Rezerv formasında seçilən masa (plan). */
+data class ReservationTable(val id: Long, val label: String, val seats: Int, val bookings: List<Booking>)
+
+/** Günün rezervləri və masa planı. */
+data class ReservationDay(val reservations: List<Reservation>, val tables: List<ReservationTable>)
+
+/** Rezerv forması (kassanın ReservationForm-unun gövdəsi). */
+data class ReservationDraft(
+    val customerName: String, val phone: String, val tableId: Long?, val date: String, val time: String,
+    val people: Int, val status: String, val notes: String,
+) {
+    fun payload(): Map<String, Any?> = mapOf(
+        "customer_name" to customerName.trim(),
+        "phone" to phone.trim().ifBlank { null },
+        "store_table_id" to tableId,
+        "reserved_at" to "$date $time",
+        "people" to people,
+        "status" to status,
+        "notes" to notes.trim().ifBlank { null },
+    )
+
+    /** Eyni masada həmin gün ±2 saat ərzində başqa rezerv (kassa kimi). */
+    fun clash(table: ReservationTable?, selfId: Long?): Booking? = table?.bookings?.firstOrNull {
+        it.id != selfId && it.date == date && kotlin.math.abs(Dates.minutes(it.time) - Dates.minutes(time)) < 120
+    }
+
+    companion object {
+        fun new(date: String, time: String) = ReservationDraft("", "", null, date, time, 2, "booked", "")
+    }
+}
+
+/**
  * Ofisiantın sifariş sorğuları (kassanın Kassa.kt protokolu): masaların vəziyyəti `dashboard/orders/board`-dan,
  * mətbəxə göndərmə `dashboard/pos/orders` (action=kitchen). Serverdə ayrıca `dashboard/orders/{id}` yoxdur:
  * kassa da masanın hesabını lövhədəki qrupdan götürür, ona görə [order] lövhəni oxuyur.
+ * `offsetMinutes` — telefonun saat qurşağı (rezervlərin UTC vaxtını yerliyə çevirmək üçün; testdə sabit).
  */
-class WaiterOrders(private val api: ApiClient) {
+class WaiterOrders(private val api: ApiClient, private val offsetMinutes: (Long) -> Int = ::utcOffsetMinutes) {
+    /** Məhsulun (və ya bir hissəsinin) başqa masaya köçürülməsi; dolu masada həmin hesaba əlavə olunur. Serverin mesajı. */
+    suspend fun moveItem(itemId: Long, toTableId: Long, quantity: Int): String =
+        api.post("dashboard/orders/items/$itemId/move", mapOf("to_table_id" to toTableId, "quantity" to quantity))["message"].str ?: "Köçürüldü."
+
+    /** Masanın bütün açıq hesabı başqa masaya keçir (dolu masada hesablar birləşir). */
+    suspend fun transfer(fromTableId: Long, toTableId: Long): String =
+        api.post("dashboard/orders/transfer", mapOf("from_table_id" to fromTableId, "to_table_id" to toTableId))["message"].str ?: "Köçürüldü."
+
+    /** Cavabsız çağırışlar (bu işçinin masaları). */
+    suspend fun calls(): List<WaiterCall> = api.get("dashboard/waiter-calls")["calls"].items.map {
+        WaiterCall(it["id"].str.orEmpty(), it["table_id"].longOrNull, it["title"].str.orEmpty(), it["floor"].str, it["time"].str.orEmpty(), it["minutes"].long)
+    }
+
+    /** Çağırışları hamı üçün bağlayır (başqa cihazlarda növbəti yoxlamada itir). */
+    suspend fun ack(ids: List<String>) {
+        if (ids.isNotEmpty()) api.post("dashboard/waiter-calls/ack", mapOf("ids" to ids))
+    }
+
+    suspend fun reservations(date: String): List<Reservation> = reservationDay(date).reservations
+
+    /** Günün rezervləri (server səhifəsi 30-dur — bir gün üçün kifayətdir) və masa planı. */
+    suspend fun reservationDay(date: String): ReservationDay {
+        val data = api.page("dashboard/reservations?date=$date")
+        val reservations = data["reservations"]["data"].items.map { r ->
+            val (day, time) = Dates.local(r["reserved_at"].str, offsetMinutes) ?: ("" to "")
+            val table = r["table"]
+            Reservation(
+                id = r["id"].long, customerName = r["customer_name"].str.orEmpty(), phone = r["phone"].str?.takeIf { it.isNotBlank() },
+                tableId = r["store_table_id"].longOrNull,
+                table = table["title"].str?.let { title -> table["floor"].str?.takeIf { it.isNotBlank() }?.let { "$it · $title" } ?: title },
+                date = day, time = time, people = r["people"].long.toInt(), status = r["status"].str ?: "booked",
+                notes = r["notes"].str?.takeIf { it.isNotBlank() },
+            )
+        }
+        val tables = data["plan"].items.map { t ->
+            ReservationTable(
+                t["id"].long, t["label"].str ?: t["title"].str.orEmpty(), t["seats"].long.toInt(),
+                t["reservations"].items.map { Booking(it["id"].long, it["date"].str.orEmpty(), it["time"].str.orEmpty(), it["name"].str.orEmpty()) },
+            )
+        }
+        return ReservationDay(reservations, tables)
+    }
+
+    /** Yeni rezerv (POST) və ya dəyişiklik (PUT). Serverin mesajı. */
+    suspend fun saveReservation(id: Long?, draft: ReservationDraft): String {
+        val response = if (id == null) api.post("dashboard/reservations", draft.payload()) else api.put("dashboard/reservations/$id", draft.payload())
+        return response["message"].str ?: if (id == null) "Rezerv əlavə edildi." else "Rezerv yeniləndi."
+    }
+
+    suspend fun deleteReservation(id: Long) {
+        api.delete("dashboard/reservations/$id")
+    }
+
     suspend fun fetchBoard(): Board = Board.from(api.get("dashboard/orders/board"))
 
     /** Açıq hesabı olan masalar. Masasız (özü aparır, çatdırılma) sifarişlər buraya düşmür. */
