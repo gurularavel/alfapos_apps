@@ -13,12 +13,16 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.Cookie
+import io.ktor.http.CookieEncoding
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.Url
 import io.ktor.http.content.TextContent
 import io.ktor.http.decodeURLQueryComponent
 import io.ktor.http.isSuccess
+import io.ktor.util.date.GMTDate
+import app.alfapos.shared.nowMillis
+import app.alfapos.shared.store.KeyValueStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,11 +48,63 @@ expect fun defaultEngine(): HttpClientEngine
  * Hər klient üçün ayrıca yaddaş cookie qabı (kassadakı CookieJar kimi, ada görə) + CSRF tokeni.
  * Bütün giriş qısa kritik hissədir və Mutex.tryLock ilə (suspend olmadan) qorunur, ona görə
  * clearSession() adi funksiya ola bilir.
+ * [persist] verilibsə (sahib tətbiqi: şifrələnmiş saxlayıcı) qab hər dəyişiklikdə ora yazılır və başlanğıcda oradan
+ * oxunur — tətbiq yenidən açılanda sessiya qalır. Vaxtı keçmiş cookie-lər oxunmur.
  */
-private class MemoryCookies : CookiesStorage {
+private class MemoryCookies(private val persist: KeyValueStore?) : CookiesStorage {
     private val mutex = Mutex()
     private val jar = mutableMapOf<String, Cookie>()
     private var csrfToken: String? = null
+
+    init {
+        persist?.get(SESSION_KEY)?.let { restore(it) }
+    }
+
+    private fun restore(text: String) {
+        val saved = try { J.parse(text) } catch (e: Exception) { return }
+        val now = nowMillis()
+        saved["cookies"].items.forEach { c ->
+            val name = c["name"].str ?: return@forEach
+            val expires = c["expires"].longOrNull
+            if (expires != null && expires <= now) return@forEach
+            jar[name] = Cookie(
+                name = name,
+                value = c["value"].str.orEmpty(),
+                encoding = runCatching { CookieEncoding.valueOf(c["encoding"].str.orEmpty()) }.getOrDefault(CookieEncoding.RAW),
+                expires = expires?.let { GMTDate(it) },
+                domain = c["domain"].str,
+                path = c["path"].str,
+                secure = c["secure"].bool,
+                httpOnly = c["http_only"].bool,
+            )
+        }
+        csrfToken = saved["csrf"].str
+    }
+
+    /** Kilid altında çağırılır. */
+    private fun save() {
+        val store = persist ?: return
+        if (jar.isEmpty() && csrfToken == null) {
+            store.set(SESSION_KEY, null)
+            return
+        }
+        store.set(
+            SESSION_KEY,
+            J.stringify(
+                mapOf(
+                    "cookies" to jar.values.map { c ->
+                        mapOf(
+                            "name" to c.name, "value" to c.value, "encoding" to c.encoding.name, "expires" to c.expires?.timestamp,
+                            "domain" to c.domain, "path" to c.path, "secure" to c.secure, "http_only" to c.httpOnly,
+                        )
+                    },
+                    "csrf" to csrfToken,
+                ),
+            ),
+        )
+    }
+
+    val isEmpty: Boolean get() = locked { jar.isEmpty() }
 
     private inline fun <T> locked(block: () -> T): T {
         while (!mutex.tryLock()) { /* kritik hissə qısadır */ }
@@ -65,22 +121,35 @@ private class MemoryCookies : CookiesStorage {
         if (cookie.name.isBlank()) return
         locked {
             val expired = cookie.maxAge == 0 || (cookie.value.isEmpty() && cookie.expires != null)
-            if (expired) jar.remove(cookie.name) else jar[cookie.name] = cookie
+            // Max-Age saniyədir: saxlanan cookie üçün mütləq vaxta çevrilir
+            val kept = if (cookie.expires == null && (cookie.maxAge ?: 0) > 0) cookie.copy(expires = GMTDate(nowMillis() + cookie.maxAge!! * 1000L)) else cookie
+            if (expired) jar.remove(cookie.name) else jar[cookie.name] = kept
+            save()
         }
     }
 
     fun clear() = locked {
         jar.clear()
         csrfToken = null
+        save()
     }
 
     fun xsrf(): String? = locked { jar["XSRF-TOKEN"]?.value }
 
     var csrf: String?
         get() = locked { csrfToken }
-        set(value) = locked { csrfToken = value }
+        set(value) = locked {
+            if (csrfToken != value) {
+                csrfToken = value
+                save()
+            }
+        }
 
     override fun close() {}
+
+    companion object {
+        const val SESSION_KEY = "session_cookies"
+    }
 }
 
 /**
@@ -92,10 +161,15 @@ class ApiClient(
     engine: HttpClientEngine = defaultEngine(),
     /** false: X-AlfaPOS-Net başlığı heç göndərilmir (sahib tətbiqi: həmişə bulud, şəbəkəyə etibar yoxdur). */
     private val sendsNetwork: Boolean = true,
+    /** Sessiya cookie-lərinin saxlandığı yer (sahib tətbiqi: şifrələnmiş); null — yalnız yaddaşda. */
+    val sessionStore: KeyValueStore? = null,
 ) {
     val baseUrl: String = baseUrl.trimEnd('/')
 
-    private val cookies = MemoryCookies()
+    private val cookies = MemoryCookies(sessionStore)
+
+    /** Saxlanmış (və ya bu prosesdə alınmış) sessiya cookie-si varmı. */
+    val hasSession: Boolean get() = !cookies.isEmpty
 
     private val http = HttpClient(engine) {
         followRedirects = false

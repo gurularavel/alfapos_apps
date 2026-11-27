@@ -74,6 +74,19 @@ tasks.withType<Test>().configureEach {
     systemProperty("roborazzi.test.verify", (!recordScreenshots).toString())
 }
 
+// İmzasız release APK yığılmasın: keystore.properties yoxdursa release paketlənməsi xəta ilə dayanır (debug-a təsir etmir)
+val requireReleaseKeystore = tasks.register("requireReleaseKeystore") {
+    val missing = !keystoreFile.exists()
+    doFirst {
+        if (missing) {
+            throw GradleException("keystore.properties tapılmadı: release APK imzasız yığılmır. Faylı repo kökünə qoyun (storeFile, storePassword, keyAlias, keyPassword).")
+        }
+    }
+}
+tasks.matching { it.name == "packageRelease" || it.name == "packageReleaseBundle" || it.name == "signReleaseBundle" }.configureEach {
+    dependsOn(requireReleaseKeystore)
+}
+
 // Release unit testləri lazım deyil (ui-test-manifest yalnız debug-dadır): `gradle test` debug testlərini işlədir
 androidComponents {
     beforeVariants(selector().withBuildType("release")) { it.enableUnitTest = false }

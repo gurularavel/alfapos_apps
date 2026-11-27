@@ -260,6 +260,9 @@ data class Reservation(
 ) {
     val tableLabel: String get() = table ?: "masa seçilməyib"
 
+    /** Serverin vaxtı oxundu (oxunmayanda status dəyişikliyi boş `reserved_at` göndərməsin). */
+    val hasTime: Boolean get() = date.isNotBlank() && time.isNotBlank()
+
     /** PUT tam forma gözləyir: status dəyişəndə qalan sahələr olduğu kimi gedir. */
     fun draft() = ReservationDraft(customerName, phone.orEmpty(), tableId, date, time, people, status, notes.orEmpty())
 }

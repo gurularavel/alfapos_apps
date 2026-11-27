@@ -46,8 +46,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun CallsScreen(state: WaiterState) {
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
-        while (true) {
+    LaunchedEffect(state.foreground) {
+        while (state.foreground) {
             state.pollCalls()
             delay(5_000)
         }

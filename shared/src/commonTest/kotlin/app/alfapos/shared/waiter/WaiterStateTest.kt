@@ -35,7 +35,11 @@ class WaiterStateTest {
     private var calls = """{"calls":[{"id":"a1b2","table_id":3,"title":"Masa 3","floor":"Zal","time":"12:40","minutes":2}]}"""
     private val posts = mutableListOf<Pair<String, J>>()
 
+    /** Hər sorğu: metod + yol. */
+    private val requests = mutableListOf<String>()
+
     private val engine = MockEngine { request ->
+        requests += request.method.value + " " + request.url.encodedPath
         when (request.url.encodedPath) {
             "/native/login" -> respond("""{"user":{"id":7,"name":"Aysel"}}""", HttpStatusCode.OK, json)
             "/native/bootstrap" -> respond(bootstrap, HttpStatusCode.OK, json)
@@ -174,6 +178,85 @@ class WaiterStateTest {
         assertTrue(allowed.canReserve)
         allowed.openReservations()
         assertEquals(WaiterScreen.Reservations, allowed.screen)
+    }
+
+    @Test
+    fun admin_sees_reservations_without_the_scope() = runTest {
+        bootstrap = BOOTSTRAP.replace("\"is_admin\":false", "\"is_admin\":true")
+        val admin = loggedIn()
+        assertTrue(admin.staff!!.isAdmin)
+        assertTrue(admin.canReserve)
+        admin.openReservations()
+        assertEquals(WaiterScreen.Reservations, admin.screen)
+    }
+
+    /** Kassanın startMoveItem / startTransfer-i kimi: mənbə masanın göndərilməmiş səbəti köçürmədə silinir. */
+    @Test
+    fun move_and_transfer_drop_the_unsent_cart() = runTest {
+        board = BOARD_BOTH
+        val state = loggedIn()
+        state.openTable(state.table(3))
+        state.loadOrder(state.table(3))
+        state.cart.add(MenuItem(11, "Plov", 800, 1))
+        state.startMoveItem(state.detail!!.lines.first(), quantity = 1)
+        assertTrue(state.cart.lines.isEmpty())
+
+        state.clearModes()
+        state.openTable(state.table(3))
+        state.loadOrder(state.table(3))
+        state.cart.add(MenuItem(11, "Plov", 800, 2))
+        state.startTransfer()
+        assertTrue(state.cart.lines.isEmpty())
+        assertEquals(3L, state.transferring?.id)
+    }
+
+    /** Server vaxtı oxunmayan rezerv: status düyməsi boş "reserved_at" göndərmir, forma açılır. */
+    @Test
+    fun reservation_without_a_time_sends_no_status_change() = runTest {
+        bootstrap = BOOTSTRAP.replace("\"scopes\":[\"ORDERS\"]", "\"scopes\":[\"ORDERS\",\"RESERVATIONS\"]")
+        val state = loggedIn()
+        state.openReservations()
+        val broken = Reservation(9, "Nigar", null, null, null, "", "", 2, "booked", null)
+        assertFalse(broken.hasTime)
+
+        state.setReservationStatus(broken, "arrived")
+        assertTrue(requests.none { it.startsWith("PUT ") })
+        assertEquals(WaiterState.NO_TIME, state.error)
+        assertNotNull(state.reservationDraft)
+
+        state.saveReservation()
+        assertTrue(requests.none { it.startsWith("PUT ") })
+        assertEquals(WaiterState.NO_TIME, state.error)
+    }
+
+    /** Avtomatik kilid: bootstrap-dakı terminalSettings.lockTimeout (saniyə) keçəndə PIN ekranı, səbət silinir. */
+    @Test
+    fun idle_lock_follows_the_bootstrap_timeout() = runTest {
+        var now = 1_000_000L
+        app.alfapos.shared.clockOverride = { now }
+        try {
+            bootstrap = BOOTSTRAP.replace("\"is_admin\":false}", "\"is_admin\":false},\"terminalSettings\":{\"lockTimeout\":60}")
+            val state = loggedIn()
+            assertEquals(60, state.lockTimeout)
+            state.openTable(state.table(1))
+            state.cart.add(MenuItem(11, "Plov", 800, 1))
+
+            now += 59_000
+            state.lockIfIdle()
+            assertTrue(state.screen is WaiterScreen.Order)
+            state.touched()
+            now += 59_000
+            state.lockIfIdle()
+            assertTrue(state.screen is WaiterScreen.Order)
+
+            now += 1_000
+            state.lockIfIdle()
+            assertEquals(WaiterScreen.Pin, state.screen)
+            assertTrue(state.cart.lines.isEmpty())
+            assertFalse(state.signedIn)
+        } finally {
+            app.alfapos.shared.clockOverride = null
+        }
     }
 
     @Test

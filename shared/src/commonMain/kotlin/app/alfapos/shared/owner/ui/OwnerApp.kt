@@ -83,15 +83,21 @@ enum class OwnerTab(val title: String) {
 
 /**
  * Ekranlar arası vəziyyət. Tətbiq yalnız oxuyur: girişdən sonra bütün sorğular GET-dir.
- * Sorğular [guarded] ilə gedir: `SessionExpired` giriş ekranına qaytarır (e-poçt yerində qalır),
- * `ApiError` / `Offline` [error] kimi göstərilir.
+ * Sorğular [guarded] ilə gedir: `SessionExpired` giriş ekranına qaytarır (e-poçt yerində qalır, saxlanmış sessiya
+ * silinir), `ApiError` / `Offline` [error] kimi göstərilir. Saxlanmış sessiya varsa tətbiq birbaşa əsas hissədə açılır.
  */
 class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") {
-    var screen: OwnerScreen by mutableStateOf(OwnerScreen.Login)
+    private val restored: Owner? = auth.restore()
+
+    var screen: OwnerScreen by mutableStateOf(if (restored != null) OwnerScreen.Main else OwnerScreen.Login)
         private set
     var tab: OwnerTab by mutableStateOf(OwnerTab.Today)
         private set
-    var owner: Owner? by mutableStateOf(null)
+    var owner: Owner? by mutableStateOf(restored)
+        private set
+
+    /** "Bu gün" ekranı bu dəyər dəyişəndə yenidən yüklənir (tətbiq önə qayıdanda). */
+    var todayReloads: Int by mutableStateOf(0)
         private set
 
     /** Giriş formasındakı e-poçt: son uğurlu girişdən. */
@@ -159,10 +165,12 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
         tab = next
     }
 
-    /** Tətbiq yenidən önə gələndə: hazır dövrlər ("Bu gün" ...) bu günə görə yenilənir. */
+    /** Tətbiq yenidən önə gələndə: hazır dövrlər ("Bu gün" ...) bu günə görə yenilənir, açıq "Bu gün" yenidən yüklənir. */
     fun resume() {
         reports.period.refresh()
         returns.period.refresh()
+        // İlk açılışda ekran özü yükləyir; sonrakı qayıdışlarda köhnə rəqəmlər qalmasın
+        if (screen == OwnerScreen.Main && today != null) todayReloads++
     }
 
     /** "Geri": açıq hesabat / faktura bağlanır; bağlanacaq şey yoxdursa false. */
@@ -186,6 +194,7 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
     }
 
     private fun endSession() {
+        auth.forget()
         owner = null
         today = null
         reports.reset()

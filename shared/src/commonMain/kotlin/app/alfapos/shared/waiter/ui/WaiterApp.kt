@@ -2,6 +2,8 @@ package app.alfapos.shared.waiter.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -50,6 +52,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,6 +63,7 @@ import androidx.compose.ui.unit.sp
 import app.alfapos.shared.net.ApiError
 import app.alfapos.shared.net.Offline
 import app.alfapos.shared.net.SessionExpired
+import app.alfapos.shared.nowMillis
 import app.alfapos.shared.print.DocPrinter
 import app.alfapos.shared.print.PrintDoc
 import app.alfapos.shared.print.PrintFailed
@@ -93,6 +98,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 
@@ -210,8 +216,52 @@ class WaiterState(
     var reservationId: Long? by mutableStateOf(null)
         private set
 
-    /** Rezervlər bölməsi yalnız RESERVATIONS icazəsi ilə (server də `scope:RESERVATIONS` yoxlayır). */
-    val canReserve: Boolean get() = staff?.scopes?.contains("RESERVATIONS") == true
+    /** Rezervlər bölməsi admin və RESERVATIONS icazəsi ilə (server də `scope:RESERVATIONS` yoxlayır, admin hər şeyə). */
+    val canReserve: Boolean get() = staff?.let { it.isAdmin || "RESERVATIONS" in it.scopes } == true
+
+    /**
+     * Tətbiq önədədir (Activity STARTED): fon yoxlamaları (masalar, çağırışlar) yalnız onda gedir.
+     * MainActivity onStart/onStop-da dəyişir.
+     */
+    var foreground: Boolean by mutableStateOf(true)
+
+    /** Avtomatik kilid (saytın Ayarlar → POS terminalı, saniyə): hərəkətsizlikdən sonra PIN ekranı; 0 — söndürülüb. */
+    var lockTimeout: Int by mutableStateOf(0)
+        private set
+
+    /** Son toxunuş (UTC millisaniyə): [lockTimeout] buna görə sayılır. */
+    var lastActivity: Long = nowMillis()
+        private set
+
+    /** İşçi daxil olub (PIN və qoşulma ekranlarından başqa hər yerdə). */
+    val signedIn: Boolean get() = screen != WaiterScreen.Pair && screen != WaiterScreen.Pin
+
+    /** Hər toxunuş: hərəkətsizlik taymeri sıfırlanır. */
+    fun touched() {
+        lastActivity = nowMillis()
+    }
+
+    /** Hərəkətsizlik müddəti keçibsə kilidləyir (kassanın App.kt döngüsü kimi). */
+    fun lockIfIdle() {
+        val timeout = lockTimeout
+        if (timeout > 0 && signedIn && nowMillis() - lastActivity >= timeout * 1000L) lockIdle()
+    }
+
+    /**
+     * Kassanın lockIdle-ı: göndərilməmiş səbət silinir, PIN ekranı açılır. Server sessiyası qalır —
+     * növbəti PIN girişi onu yeniləyir (başqa işçi də girə bilər).
+     */
+    fun lockIdle() {
+        cart.clear()
+        clearModes()
+        picker = null
+        leaving = false
+        detail = null
+        reservationDraft = null
+        error = null
+        notice = null
+        screen = WaiterScreen.Pin
+    }
 
     /** Sorğunu icra edir; xətanı vəziyyətə çevirir və null qaytarır. Sonrakı ekranlar da bunu işlədir. */
     suspend fun <T> guarded(block: suspend () -> T): T? {
@@ -256,6 +306,8 @@ class WaiterState(
             staff = user
             menu = WaiterMenu.from(auth.bootstrap)
             printSettings = PrintSettings.from(auth.bootstrap)
+            lockTimeout = auth.bootstrap["terminalSettings"]["lockTimeout"].long.toInt().coerceAtLeast(0)
+            touched()
             clearModes()
             tables = emptyList()
             notice = null
@@ -390,17 +442,22 @@ class WaiterState(
 
     // ---- Köçürmələr (kassanın Kassa.startMoveItem / startTransfer) ----
 
-    /** Hesabdakı məhsulun seçilmiş sayı başqa masaya: Masalar ekranı köçürmə rejimində açılır. */
+    /**
+     * Hesabdakı məhsulun seçilmiş sayı başqa masaya: Masalar ekranı köçürmə rejimində açılır.
+     * Mənbə masanın göndərilməmiş səbəti silinir (kassanın startMoveItem-i kimi).
+     */
     fun startMoveItem(line: OrderLine, quantity: Int) {
         val table = (screen as? WaiterScreen.Order)?.table ?: return
+        cart.clear()
         transferring = null
         moving = ItemMove(line.id, line.name, quantity.coerceIn(1, maxOf(1, line.quantity)), detail?.tableId ?: table.id)
         toTables()
     }
 
-    /** Masanın bütün hesabı başqa masaya. */
+    /** Masanın bütün hesabı başqa masaya; göndərilməmiş səbət silinir (kassanın startTransfer-i kimi). */
     fun startTransfer() {
         val table = (screen as? WaiterScreen.Order)?.table ?: return
+        cart.clear()
         moving = null
         transferring = table
         toTables()
@@ -530,6 +587,10 @@ class WaiterState(
             error = "Müştərinin adını yazın."
             return
         }
+        if (draft.date.isBlank() || draft.time.isBlank()) {
+            error = NO_TIME
+            return
+        }
         val message = guarded { orders().saveReservation(reservationId, draft) } ?: return
         notice = message
         reservationDraft = null
@@ -538,6 +599,12 @@ class WaiterState(
     }
 
     suspend fun setReservationStatus(reservation: Reservation, status: String) {
+        // Vaxtı oxunmayan rezerv: boş "reserved_at" göndərilmir, forma açılır (tarix seçilsin)
+        if (!reservation.hasTime) {
+            editReservation(reservation)
+            error = NO_TIME
+            return
+        }
         val message = guarded { orders().saveReservation(reservation.id, reservation.draft().copy(status = status)) } ?: return
         notice = message
         loadReservations()
@@ -708,6 +775,7 @@ class WaiterState(
 
     companion object {
         const val DUPLICATE_MESSAGE = "Əvvəlki göndəriş artıq qəbul olunub. Yeni məhsulları yenidən göndərin."
+        const val NO_TIME = "Rezervin tarixini və saatını seçin."
         private const val KITCHEN = "Mətbəx çeki"
         private const val TRANSFER = "Köçürmə çeki"
     }
@@ -728,6 +796,30 @@ fun WaiterApp(state: WaiterState) {
             error = Palette.Red600,
         ),
     ) {
+        // Avtomatik kilid: saniyədə bir yoxlanır (tətbiq önədə olanda); fonda keçən vaxt da sayılır
+        LaunchedEffect(state.signedIn, state.lockTimeout, state.foreground) {
+            while (state.signedIn && state.lockTimeout > 0 && state.foreground) {
+                delay(1_000)
+                state.lockIfIdle()
+            }
+        }
+        // Hər toxunuş (uşaq elementlərdən əvvəl, Initial keçidində) hərəkətsizlik taymerini sıfırlayır
+        Box(
+            Modifier.fillMaxSize().pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    state.touched()
+                }
+            },
+        ) {
+            WaiterScreens(state)
+        }
+    }
+}
+
+@Composable
+private fun WaiterScreens(state: WaiterState) {
+    run {
         when (val screen = state.screen) {
             WaiterScreen.Pair -> PairScreen(state)
             WaiterScreen.Pin -> PinScreen(state)

@@ -12,18 +12,21 @@ import app.alfapos.shared.owner.ui.OwnerScreen
 import app.alfapos.shared.owner.ui.OwnerState
 import app.alfapos.shared.owner.ui.OwnerTab
 import app.alfapos.shared.store.PrefsStore
+import app.alfapos.shared.store.SecureStore
 import app.alfapos.shared.update.UpdateFlow
 import app.alfapos.shared.update.UpdatePrompt
 import app.alfapos.shared.update.Updater
 
 /**
  * AlfaPOS Sahib: restoran sahibi alfapos.app-a e-poçt və parolla daxil olur, satışları yalnız oxuyur.
- * Sessiya yalnız proses yaşadıqca qalır; saxlanan tək şey son e-poçtdur.
+ * Sessiya cookie-ləri şifrələnmiş saxlanır (Android Keystore): tətbiq yenidən açılanda giriş qalır, server sessiyanı
+ * bitmiş sayanda giriş ekranı çıxır və saxlanan sessiya silinir. Parol heç vaxt saxlanmır.
  */
 class MainActivity : ComponentActivity() {
     private val state: OwnerState by lazy {
         val prefs = PrefsStore(applicationContext, "owner")
-        OwnerState(OwnerAuth(prefs, OwnerAuth.client(), BuildConfig.VERSION_NAME), BuildConfig.VERSION_NAME)
+        val session = SecureStore(applicationContext, "owner_session")
+        OwnerState(OwnerAuth(prefs, OwnerAuth.client(session = session), BuildConfig.VERSION_NAME), BuildConfig.VERSION_NAME)
     }
 
     /** Yeniləmə giriş etmiş sessiya ilə soruşulur: server restoranı oradan tanıyır və ona göndərilmiş versiyanı verir. */

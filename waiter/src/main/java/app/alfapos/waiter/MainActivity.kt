@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.lifecycle.lifecycleScope
 import app.alfapos.shared.net.ApiClient
+import app.alfapos.shared.net.NetworkWatcher
 import app.alfapos.shared.print.PrinterAddresses
 import app.alfapos.shared.store.ConnectionStore
 import app.alfapos.shared.store.PrefsStore
@@ -52,5 +53,18 @@ class MainActivity : ComponentActivity() {
             UpdatePrompt(update)
         }
         update.check(store.load()?.takeUnless { it.viaHub }?.deviceKey)
+        // Kassa kimi: Wi-Fi / kabel X-AlfaPOS-Net ilə gedir, server restoranın şəbəkəsini ofisiant çağırışları üçün öyrənir
+        NetworkWatcher.start(applicationContext)
+    }
+
+    /** Fon yoxlamaları (masalar, çağırışlar) yalnız tətbiq görünəndə gedir. */
+    override fun onStart() {
+        super.onStart()
+        state.foreground = true
+    }
+
+    override fun onStop() {
+        state.foreground = false
+        super.onStop()
     }
 }

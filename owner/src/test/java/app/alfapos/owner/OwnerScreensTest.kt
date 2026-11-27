@@ -1,5 +1,6 @@
 package app.alfapos.owner
 
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertCountEquals
@@ -25,6 +26,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import kotlinx.coroutines.runBlocking
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -62,6 +64,12 @@ class OwnerScreensTest {
     private val json = headersOf(HttpHeaders.ContentType, "application/json")
     private val store = MemoryStore()
 
+    /** Telefonda şifrələnmiş saxlayıcıdır (SecureStore); testdə yaddaşda. Yeni OwnerState = tətbiqin yenidən açılması. */
+    private val session = MemoryStore()
+
+    /** /dashboard sorğularının Cookie başlıqları. */
+    private val dashboardCookies = java.util.Collections.synchronizedList(mutableListOf<String>())
+
     /** Hər sorğu: metod + yol (tətbiq yalnız oxuyur, giriş/çıxışdan başqa POST olmamalıdır). */
     private val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
     @Volatile private var expired = false
@@ -73,9 +81,15 @@ class OwnerScreensTest {
             "/native/owner-login" -> if (wrongPassword) {
                 respond("""{"message":"x","errors":{"email":["Email və ya parol yanlışdır."]}}""", HttpStatusCode.UnprocessableEntity, json)
             } else {
-                respond("""{"user":{"id":3,"name":"Rəşad","role":"admin","scopes":[]},"shop":"Dükan"}""", HttpStatusCode.OK, json)
+                respond(
+                    """{"user":{"id":3,"name":"Rəşad","role":"admin","scopes":[]},"shop":"Dükan"}""", HttpStatusCode.OK,
+                    headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.SetCookie to listOf("alfapos_session=s3ss10n; expires=Wed, 01 Jan 2031 00:00:00 GMT; path=/; secure; httponly")),
+                )
             }
-            "/dashboard" -> if (expired) respond("{}", HttpStatusCode.Unauthorized, json) else respond(DASHBOARD, HttpStatusCode.OK, json)
+            "/dashboard" -> {
+                dashboardCookies += request.headers[HttpHeaders.Cookie].orEmpty()
+                if (expired) respond("{}", HttpStatusCode.Unauthorized, json) else respond(DASHBOARD, HttpStatusCode.OK, json)
+            }
             "/dashboard/reports" -> respond(REPORTS, HttpStatusCode.OK, json)
             "/dashboard/reports/sales-by-day" -> respond(WIDE_REPORT, HttpStatusCode.OK, json)
             "/dashboard/inventory" -> respond(
@@ -88,7 +102,15 @@ class OwnerScreensTest {
         }
     }
 
-    private fun newState() = OwnerState(OwnerAuth(store, OwnerAuth.client(engine), appVersion = "1.0.0"), appVersion = "1.0.0")
+    private fun newState() = OwnerState(OwnerAuth(store, OwnerAuth.client(engine, session), appVersion = "1.0.0"), appVersion = "1.0.0")
+
+    /** Ekransız giriş: sonra yeni OwnerState "yenidən açılmış tətbiq" kimi yaradılır. */
+    private fun signInWithoutUi() {
+        val first = newState()
+        first.email = "sahib@dukan.az"
+        runBlocking { first.login("gizli123") }
+        assertEquals(OwnerScreen.Main, first.screen)
+    }
 
     private fun settle(condition: () -> Boolean) {
         compose.waitUntil(timeoutMillis = 10_000) {
@@ -314,6 +336,60 @@ class OwnerScreensTest {
         // E-poçt yerində qalır, parol yenidən yazılır
         compose.onNodeWithText("sahib@dukan.az").assertIsDisplayed()
         shot("login_session_expired")
+    }
+
+    @Test
+    fun session_survives_app_restart() {
+        signInWithoutUi()
+        assertTrue(session.get("session_cookies")!!.contains("s3ss10n"))
+
+        val restarted = newState()
+        assertEquals(OwnerScreen.Main, restarted.screen)
+        assertEquals("Rəşad", restarted.owner?.name)
+        compose.setContent { OwnerApp(restarted) }
+        settle { restarted.today != null }
+        compose.onNodeWithText("Xoş gəldiniz, Rəşad 👋").assertIsDisplayed()
+        // Yenidən giriş yoxdur, saxlanmış cookie göndərilir
+        assertEquals(1, requests.count { it == "POST /native/owner-login" })
+        assertTrue(dashboardCookies.last().contains("alfapos_session=s3ss10n"))
+    }
+
+    @Test
+    fun restored_but_expired_session_returns_to_login_and_is_forgotten() {
+        signInWithoutUi()
+        expired = true
+
+        val restarted = newState()
+        compose.setContent { OwnerApp(restarted) }
+        settle { restarted.screen == OwnerScreen.Login }
+        compose.onNodeWithText("Sessiya bitib. Yenidən daxil olun.").assertIsDisplayed()
+        assertEquals(null, session.get("session_cookies"))
+        assertEquals(null, session.get("owner"))
+        // Növbəti açılış birbaşa giriş ekranıdır
+        assertEquals(OwnerScreen.Login, newState().screen)
+    }
+
+    @Test
+    fun logout_forgets_the_saved_session() {
+        val state = loggedIn()
+        compose.onNodeWithTag("today_logout").performClick()
+        compose.onNodeWithText("Çıx").performClick()
+        settle { state.screen == OwnerScreen.Login }
+        assertEquals(null, session.get("session_cookies"))
+        assertEquals(OwnerScreen.Login, newState().screen)
+    }
+
+    @Test
+    fun today_reloads_when_the_tab_is_reentered_and_on_resume() {
+        val state = loggedIn()
+        val loads = { requests.count { it == "GET /dashboard" } }
+        assertEquals(1, loads())
+        open("Hesabatlar")
+        open("Bu gün")
+        settle { loads() == 2 }
+        // Activity.onResume kimi: dəyişiklik dərhal tətbiq olunur (test axınından yazılan vəziyyət)
+        compose.runOnIdle { Snapshot.withMutableSnapshot { state.resume() } }
+        settle { loads() == 3 }
     }
 
     @Test

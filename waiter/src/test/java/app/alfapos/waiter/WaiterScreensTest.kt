@@ -1,5 +1,6 @@
 package app.alfapos.waiter
 
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -60,8 +61,11 @@ class WaiterScreensTest {
     @Before
     fun fixClock() {
         java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
-        clockOverride = { NOW }
+        clockOverride = { now }
     }
+
+    /** Testin saatı: avtomatik kilid testində irəli çəkilir. */
+    @Volatile private var now = NOW
 
     @After
     fun releaseClock() {
@@ -92,7 +96,11 @@ class WaiterScreensTest {
         }
     }
 
+    /** Hər sorğunun yolu (fon yoxlamalarını saymaq üçün). */
+    private val requested = java.util.Collections.synchronizedList(mutableListOf<String>())
+
     private val engine = MockEngine { request ->
+        requested += request.url.encodedPath
         if (offline) throw java.io.IOException("no route")
         when (request.url.encodedPath) {
             "/native/pair" -> respond("""{"key":"K1","shop":"Dükan"}""", HttpStatusCode.OK, json)
@@ -396,6 +404,57 @@ class WaiterScreensTest {
     fun reservations_hidden_without_scope() {
         loggedIn()
         compose.onNodeWithContentDescription("Rezervlər").assertDoesNotExist()
+    }
+
+    /** Kassa kimi: saytın "avtomatik kilid" müddəti keçəndə PIN ekranı, göndərilməmiş səbət silinir; toxunuş taymeri sıfırlayır. */
+    @Test
+    fun idle_lock_returns_to_pin_after_the_bootstrap_timeout() {
+        bootstrap = BOOTSTRAP.replace("\"is_admin\":false}", "\"is_admin\":false},\"terminalSettings\":{\"lockTimeout\":30}")
+        val state = loggedIn()
+        assertEquals(30, state.lockTimeout)
+        compose.onNodeWithText("Masa 1").performClick()
+        settle { state.screen is WaiterScreen.Order }
+        state.cart.add(app.alfapos.shared.waiter.MenuItem(12, "Dolma", 650, 1))
+
+        // 20 saniyə sonra toxunuş: taymer sıfırlanır, daha 20 saniyədə kilid yoxdur
+        now += 20_000
+        compose.mainClock.advanceTimeBy(2_000)
+        compose.onNodeWithText("Masa 1").performClick()
+        now += 20_000
+        compose.mainClock.advanceTimeBy(2_000)
+        assertTrue(state.screen is WaiterScreen.Order)
+
+        now += 11_000
+        settle { state.screen == WaiterScreen.Pin }
+        assertTrue(state.cart.lines.isEmpty())
+        compose.onNodeWithText("PIN kodunuzu daxil edin").assertIsDisplayed()
+    }
+
+    @Test
+    fun no_idle_lock_when_the_site_turns_it_off() {
+        val state = loggedIn()
+        assertEquals(0, state.lockTimeout)
+        now += 3_600_000
+        compose.mainClock.advanceTimeBy(5_000)
+        assertEquals(WaiterScreen.Tables, state.screen)
+    }
+
+    /** Tətbiq fonda (onStop): masalar və çağırışlar yoxlanmır; önə qayıdanda yenidən başlayır. */
+    @Test
+    fun polling_stops_in_background_and_resumes_in_foreground() {
+        val state = loggedIn()
+        val polls = { synchronized(requested) { requested.count { it == "/dashboard/orders/board" || it == "/dashboard/waiter-calls" } } }
+        settle { requested.contains("/dashboard/waiter-calls") }
+
+        compose.runOnIdle { Snapshot.withMutableSnapshot { state.foreground = false } }
+        compose.waitForIdle()
+        val stopped = polls()
+        compose.mainClock.advanceTimeBy(60_000)
+        compose.waitForIdle()
+        assertEquals(stopped, polls())
+
+        compose.runOnIdle { Snapshot.withMutableSnapshot { state.foreground = true } }
+        settle { polls() >= stopped + 2 }
     }
 
     @Test

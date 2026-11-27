@@ -7,8 +7,8 @@ import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
 import kotlinx.coroutines.CancellationException
 
-/** Daxil olmuş ofisiant: `scopes` — serverin bootstrap cavabındakı icazələr (ORDERS, POS, KITCHEN...). */
-data class Staff(val id: Long, val name: String, val scopes: Set<String>)
+/** Daxil olmuş ofisiant: `scopes` — serverin bootstrap cavabındakı icazələr (ORDERS, POS, KITCHEN...); admin hər şeyi görür. */
+data class Staff(val id: Long, val name: String, val scopes: Set<String>, val isAdmin: Boolean = false)
 
 /**
  * Planşetin qoşulması (kodla) və işçinin PIN ilə girişi. Server cavabları kassanın Kassa.kt kodu ilə eynidir:
@@ -53,7 +53,7 @@ class WaiterAuth(
             throw ApiError(403, "Bu tətbiq ofisiantlar üçündür: sifariş icazəniz yoxdur.")
         }
         bootstrap = data
-        return Staff(user["id"].long, user["name"].str.orEmpty(), scopes)
+        return Staff(user["id"].long, user["name"].str.orEmpty(), scopes, user["is_admin"].bool)
     }
 
     suspend fun logout() {

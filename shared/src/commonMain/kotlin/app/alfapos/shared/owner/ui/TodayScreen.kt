@@ -106,7 +106,8 @@ fun TodayScreen(state: OwnerState) {
     val scope = rememberCoroutineScope()
     var confirmLogout by remember { mutableStateOf(false) }
     val owner = state.owner
-    LaunchedEffect(Unit) { if (state.today == null) state.loadToday() }
+    // Bölməyə hər girişdə və tətbiq önə qayıdanda yenilənir; köhnə rəqəmlər yüklənənə qədər görünür
+    LaunchedEffect(state.todayReloads) { state.loadToday() }
     Column(Modifier.fillMaxSize()) {
         PhoneHeader("Bu gün", owner?.shop?.takeIf { it.isNotBlank() }) {
             Box(Modifier.testTag("today_refresh")) {

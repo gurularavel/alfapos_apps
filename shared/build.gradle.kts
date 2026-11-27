@@ -35,6 +35,8 @@ kotlin {
         androidMain.dependencies {
             implementation("io.ktor:ktor-client-okhttp:3.0.3")
             implementation("androidx.core:core:1.15.0")
+            // Sahib tətbiqinin sessiya cookie-ləri şifrələnmiş saxlanır (Android Keystore)
+            implementation("androidx.security:security-crypto:1.0.0")
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

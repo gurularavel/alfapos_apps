@@ -73,15 +73,22 @@ import kotlinx.coroutines.launch
 @Composable
 fun TablesScreen(state: WaiterState) {
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
-        state.refreshTables()
+    LaunchedEffect(Unit) { state.refreshTables() }
+    // Fon yeniləmələri yalnız tətbiq önədə olanda (fonda batareya və trafik getməsin); qayıdanda dərhal yenilənir
+    var returned by remember { mutableStateOf(false) }
+    LaunchedEffect(state.foreground) {
+        if (!state.foreground) {
+            returned = true
+            return@LaunchedEffect
+        }
+        if (returned) state.refreshTables(quiet = true)
         while (true) {
             delay(15_000)
             state.refreshTables(quiet = true)
         }
     }
-    LaunchedEffect(Unit) {
-        while (true) {
+    LaunchedEffect(state.foreground) {
+        while (state.foreground) {
             state.pollCalls()
             delay(5_000)
         }

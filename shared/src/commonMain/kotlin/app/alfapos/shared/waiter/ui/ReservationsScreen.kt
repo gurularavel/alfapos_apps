@@ -133,9 +133,11 @@ private fun ReservationRow(r: Reservation, onOpen: () -> Unit, onStatus: (String
             Text("${r.people} nəfər · ${r.tableLabel}", color = Palette.Zinc500, fontSize = 14.sp)
             r.notes?.let { Text(it, color = Palette.Zinc500, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis) }
         }
-        when (r.status) {
-            "arrived" -> Badge("Gəldi", Palette.Brand100, Palette.Brand700)
-            "cancelled" -> Badge("Ləğv", Palette.Zinc100, Palette.Zinc500)
+        when {
+            r.status == "arrived" -> Badge("Gəldi", Palette.Brand100, Palette.Brand700)
+            r.status == "cancelled" -> Badge("Ləğv", Palette.Zinc100, Palette.Zinc500)
+            // Vaxtı oxunmayan rezervdə "Gəldi" yoxdur: əvvəl formada tarix seçilir
+            !r.hasTime -> Unit
             else -> Box(
                 Modifier.clip(RoundedCornerShape(12.dp)).background(Palette.Brand500).clickable { onStatus("arrived") }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
