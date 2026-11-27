@@ -32,6 +32,12 @@ object Dates {
 
     fun shift(day: String, days: Int): String = parseDay(day)?.let { day(it + days) } ?: day
 
+    /** Həmin həftənin bazar ertəsi (1970-01-01 cümə axşamıdır). */
+    fun weekStart(day: String): String = parseDay(day)?.let { day(it - (it + 3).mod(7L)) } ?: day
+
+    /** Ayın birinci günü. */
+    fun monthStart(day: String): String = if (parseDay(day) != null) day.take(8) + "01" else day
+
     /** "Bu gün", "Sabah" və ya "20.11.2026". */
     fun title(day: String, today: String = today()): String = when (day) {
         today -> "Bu gün"

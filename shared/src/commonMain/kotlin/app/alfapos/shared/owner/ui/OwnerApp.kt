@@ -9,9 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -41,7 +39,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -61,6 +58,7 @@ import app.alfapos.shared.net.Offline
 import app.alfapos.shared.net.SessionExpired
 import app.alfapos.shared.owner.Owner
 import app.alfapos.shared.owner.OwnerAuth
+import app.alfapos.shared.owner.OwnerData
 import app.alfapos.shared.ui.Palette
 import app.alfapos.shared.ui.PhoneHeader
 import app.alfapos.shared.ui.PrimaryButton
@@ -73,7 +71,7 @@ sealed interface OwnerScreen {
     data object Main : OwnerScreen
 }
 
-/** Alt naviqasiyanın bölmələri. "Bu gün"dən başqaları hələ boşdur (sonrakı mərhələ). */
+/** Alt naviqasiyanın bölmələri. */
 enum class OwnerTab(val title: String) {
     Today("Bu gün"),
     Reports("Hesabatlar"),
@@ -106,6 +104,13 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
     /** Kassanın Dashboard səhifəsinin məlumatı (`GET dashboard` → data); yüklənməyibsə null. */
     var today: J? by mutableStateOf(null)
         private set
+
+    /** Hesabatlar, anbar, ləğvlər və fakturalar: yalnız GET (OwnerData). */
+    val data = OwnerData(auth.api)
+    val reports = ReportsModel(this)
+    val stock = StockModel(this)
+    val returns = ReturnsModel(this)
+    val invoices = InvoicesModel(this)
 
     suspend fun <T> guarded(block: suspend () -> T): T? {
         running++
@@ -150,6 +155,16 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
         tab = next
     }
 
+    /** "Geri": açıq hesabat / faktura bağlanır; bağlanacaq şey yoxdursa false. */
+    fun back(): Boolean {
+        if (screen != OwnerScreen.Main) return false
+        return when (tab) {
+            OwnerTab.Reports -> reports.close()
+            OwnerTab.Invoices -> invoices.closeDetail()
+            else -> false
+        }
+    }
+
     suspend fun logout() {
         auth.logout()
         endSession()
@@ -163,6 +178,10 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
     private fun endSession() {
         owner = null
         today = null
+        reports.reset()
+        stock.reset()
+        returns.reset()
+        invoices.reset()
         tab = OwnerTab.Today
         screen = OwnerScreen.Login
     }
@@ -266,7 +285,10 @@ private fun MainScreen(state: OwnerState) {
         Box(Modifier.weight(1f).fillMaxWidth()) {
             when (state.tab) {
                 OwnerTab.Today -> TodayScreen(state)
-                else -> Placeholder(state.tab)
+                OwnerTab.Reports -> ReportsScreen(state)
+                OwnerTab.Stock -> StockScreen(state)
+                OwnerTab.Returns -> ReturnsScreen(state)
+                OwnerTab.Invoices -> InvoicesScreen(state)
             }
         }
         NavigationBar(containerColor = Color.White, tonalElevation = 0.dp) {
@@ -283,26 +305,6 @@ private fun MainScreen(state: OwnerState) {
                     ),
                 )
             }
-        }
-    }
-}
-
-/** Hələ hazır olmayan bölmə. */
-@Composable
-private fun Placeholder(tab: OwnerTab) {
-    Column(Modifier.fillMaxSize()) {
-        PhoneHeader(tab.title)
-        Column(
-            Modifier.fillMaxSize().padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Icon(tab.icon(), null, tint = Palette.Zinc400, modifier = Modifier.size(48.dp))
-            Spacer(Modifier.height(12.dp))
-            Text(
-                "Bu bölmə tezliklə əlavə olunacaq.", fontSize = 16.sp, color = Palette.Zinc500, textAlign = TextAlign.Center,
-                modifier = Modifier.widthIn(max = 280.dp),
-            )
         }
     }
 }

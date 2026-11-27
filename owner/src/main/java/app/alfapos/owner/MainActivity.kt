@@ -24,8 +24,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            // Başqa bölmədə "geri" → Bu gün; Bu gün / giriş ekranında tətbiq bağlanır
-            BackHandler(enabled = state.screen == OwnerScreen.Main && state.tab != OwnerTab.Today) { state.select(OwnerTab.Today) }
+            // "Geri": açıq hesabat / faktura bağlanır, sonra Bu gün; Bu gün / giriş ekranında tətbiq bağlanır
+            BackHandler(enabled = state.screen == OwnerScreen.Main && state.tab != OwnerTab.Today) { if (!state.back()) state.select(OwnerTab.Today) }
             OwnerApp(state)
         }
     }

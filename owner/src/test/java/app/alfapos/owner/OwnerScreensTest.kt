@@ -2,7 +2,10 @@ package app.alfapos.owner
 
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -55,6 +58,12 @@ class OwnerScreensTest {
                 respond("""{"user":{"id":3,"name":"Rəşad","role":"admin","scopes":[]},"shop":"Dükan"}""", HttpStatusCode.OK, json)
             }
             "/dashboard" -> if (expired) respond("{}", HttpStatusCode.Unauthorized, json) else respond(DASHBOARD, HttpStatusCode.OK, json)
+            "/dashboard/reports" -> respond(REPORTS, HttpStatusCode.OK, json)
+            "/dashboard/reports/sales-by-day" -> respond(WIDE_REPORT, HttpStatusCode.OK, json)
+            "/dashboard/inventory" -> respond(if (request.url.parameters["page"] == "2") INVENTORY_2 else INVENTORY_1, HttpStatusCode.OK, json)
+            "/dashboard/returns" -> respond(RETURNS, HttpStatusCode.OK, json)
+            "/dashboard/invoices" -> respond(INVOICES, HttpStatusCode.OK, json)
+            "/dashboard/invoices/7/receipt" -> respond(RECEIPT, HttpStatusCode.OK, json)
             else -> respond("""{"ok":true}""", HttpStatusCode.OK, json)
         }
     }
@@ -140,14 +149,121 @@ class OwnerScreensTest {
         assertEquals("sahib@dukan.az", store.get("owner_email"))
     }
 
-    @Test
-    fun other_tabs_are_placeholders() {
-        val state = loggedIn()
-        compose.onNodeWithTag("tab_Anbar").performClick()
+    private fun open(tab: String) {
+        compose.onNodeWithTag("tab_$tab").performClick()
         compose.waitForIdle()
-        assertEquals(OwnerTab.Stock, state.tab)
-        compose.onNodeWithText("Bu bölmə tezliklə əlavə olunacaq.").assertIsDisplayed()
-        shot("tab_placeholder")
+    }
+
+    @Test
+    fun reports_list_and_wide_table() {
+        val state = loggedIn()
+        open("Hesabatlar")
+        assertEquals(OwnerTab.Reports, state.tab)
+        settle { state.reports.links != null }
+        compose.onNodeWithText("Satış").assertIsDisplayed()
+        compose.onNodeWithText("Günlər üzrə satış").assertIsDisplayed()
+        compose.onNodeWithText("Az qalan stok").assertIsDisplayed()
+        shot("reports")
+
+        compose.onNodeWithText("Günlər üzrə satış").performClick()
+        settle { state.reports.table != null }
+        compose.onNodeWithText("Günlər üzrə satış").assertIsDisplayed()
+        // Bir neçə filial: filial seçimi görünür
+        compose.onNodeWithText("Bütün filiallar").assertIsDisplayed()
+        compose.onNodeWithText("26.11.2026").assertIsDisplayed()
+        compose.onNodeWithTag("report_total").assertIsDisplayed()
+        compose.onNodeWithText("Cəmi").assertIsDisplayed()
+        shot("report_table")
+
+        // Dünən → yeni sorğu
+        compose.onNodeWithText("Dünən").performClick()
+        settle { requests.count { it == "GET /dashboard/reports/sales-by-day" } == 2 && !state.busy }
+        // Öz tarixi: iki addımlayıcı, tarix seçicisi yoxdur
+        compose.onNodeWithText("Tarix seç").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("from_prev").assertIsDisplayed()
+        compose.onNodeWithTag("to_next").assertIsDisplayed()
+        shot("report_custom_dates")
+
+        assertTrue(state.back())
+        compose.waitForIdle()
+        assertEquals(null, state.reports.open)
+        compose.onNodeWithText("Günlər üzrə satış").assertIsDisplayed()
+    }
+
+    @Test
+    fun stock_puts_low_items_first() {
+        val state = loggedIn()
+        open("Anbar")
+        settle { state.stock.rows != null }
+        compose.onNodeWithText("Un").assertIsDisplayed()
+        compose.onAllNodesWithTag("stock_low").assertCountEquals(3)
+        shot("stock")
+        compose.onNodeWithTag("stock_search").performTextInput("qəh")
+        compose.waitForIdle()
+        compose.onNodeWithText("Qəhvə").assertIsDisplayed()
+        compose.onAllNodesWithText("Un").assertCountEquals(0)
+        shot("stock_search")
+    }
+
+    @Test
+    fun returns_tab() {
+        val state = loggedIn()
+        open("Ləğvlər")
+        settle { state.returns.list != null }
+        compose.onNodeWithText("2 × Plov").assertIsDisplayed()
+        compose.onNodeWithText("çekdən sonra").assertIsDisplayed()
+        compose.onNodeWithText("Keyfiyyət (soyuq, bişməyib, dad)").assertIsDisplayed()
+        shot("returns")
+    }
+
+    @Test
+    fun invoices_load_more_and_detail() {
+        val state = loggedIn()
+        open("Fakturalar")
+        settle { state.invoices.items.isNotEmpty() }
+        compose.onNodeWithText("INV-0007").assertIsDisplayed()
+        compose.onNodeWithText("Ləğv").assertIsDisplayed()
+        shot("invoices")
+        compose.onNodeWithTag("invoices_more").performScrollTo().performClick()
+        settle { requests.count { it == "GET /dashboard/invoices" } == 2 && !state.busy }
+
+        compose.onAllNodesWithText("INV-0007")[0].performClick()
+        settle { state.invoices.detail != null }
+        compose.onNodeWithText("2 × Plov (Böyük)").assertIsDisplayed()
+        compose.onNodeWithText("Hədiyyə").assertIsDisplayed()
+        compose.onNodeWithText("Masa 3").assertIsDisplayed()
+        // Çap, qaytarma, ləğv düymələri yoxdur
+        compose.onAllNodesWithText("Çap").assertCountEquals(0)
+        compose.onAllNodesWithText("Qaytar").assertCountEquals(0)
+        shot("invoice_detail")
+        assertTrue(state.back())
+        compose.waitForIdle()
+        assertEquals(null, state.invoices.detail)
+        assertEquals(false, state.back())
+    }
+
+    @Test
+    fun owner_data_only_uses_get() {
+        val state = loggedIn()
+        open("Hesabatlar")
+        settle { state.reports.links != null }
+        compose.onNodeWithText("Günlər üzrə satış").performClick()
+        settle { state.reports.table != null }
+        open("Anbar")
+        settle { state.stock.rows != null }
+        open("Ləğvlər")
+        settle { state.returns.list != null }
+        open("Fakturalar")
+        settle { state.invoices.items.isNotEmpty() }
+        compose.onNodeWithTag("invoices_more").performScrollTo().performClick()
+        settle { requests.count { it == "GET /dashboard/invoices" } == 2 && !state.busy }
+        compose.onAllNodesWithText("INV-0007")[0].performClick()
+        settle { state.invoices.detail != null }
+        val writes = requests.filter { !it.startsWith("GET ") }
+        assertEquals(listOf("POST /native/owner-login"), writes)
+        listOf("/dashboard/reports", "/dashboard/inventory", "/dashboard/returns", "/dashboard/invoices", "/dashboard/reports/sales-by-day", "/dashboard/invoices/7/receipt")
+            .forEach { path -> assertTrue(path, requests.contains("GET $path")) }
     }
 
     @Test
@@ -173,6 +289,83 @@ class OwnerScreensTest {
     }
 
     companion object {
+        /** Geniş hesabat: telefonda üfüqi sürüşür, birinci sütun yerində qalır. */
+        val WIDE_REPORT = """
+            {"view":"reports.show","data":{"key":"sales-by-day","meta":["Satış","Günlər üzrə satış","Hər gün üçün çek sayı."],
+              "columns":["Tarix","Çek","Gəlir","Endirim","Vergi","Servis","Qaytarılan","Xalis"],
+              "rows":[["26.11.2026",12,"450.00 ₼","10.00 ₼","0.00 ₼","40.00 ₼","0.00 ₼","480.00 ₼"],["27.11.2026",8,"300.50 ₼","0.00 ₼","0.00 ₼","27.00 ₼","12.50 ₼","315.00 ₼"]],
+              "summary":["Cəmi",20,"750.50 ₼","10.00 ₼","0.00 ₼","67.00 ₼","12.50 ₼","795.00 ₼"],
+              "branches":[{"id":1,"name":"Mərkəz"},{"id":2,"name":"Gənclik"}],"terminals":[]}}
+        """.trimIndent()
+
+        val REPORTS = """
+            {"view":"reports.index","data":{"groups":{
+              "Satış":{"sales-summary":["Satış","Satış xülasəsi","Ümumi gəlir."],"sales-by-day":["Satış","Günlər üzrə satış","Hər gün üçün çek sayı."]},
+              "Anbar":{"low-stock":["Anbar","Az qalan stok","Minimum həddən aşağı."]}
+            }}}
+        """.trimIndent()
+
+        val REPORT = """
+            {"view":"reports.show","data":{"key":"sales-by-day","meta":["Satış","Günlər üzrə satış","Hər gün üçün çek sayı."],
+              "columns":["Tarix","Çek","Gəlir"],
+              "rows":[["26.11.2026",12,"450.00 ₼"],["27.11.2026",8,"300.50 ₼"]],
+              "summary":["Cəmi",20,"750.50 ₼"],
+              "from":"2026-10-31T20:00:00.000000Z","to":"2026-11-27T19:59:59.999999Z",
+              "branches":[{"id":1,"name":"Mərkəz"},{"id":2,"name":"Gənclik"}],"terminals":[]}}
+        """.trimIndent()
+
+        val INVENTORY_1 = """
+            {"view":"inventory.index","data":{"units":{"pc":"ədəd","g":"q","kg":"kq","ml":"ml","l":"l"},
+              "items":{"current_page":1,"last_page":2,"total":5,"data":[
+                {"id":1,"title":"Qəhvə","unit":"kg","quantity":"10.0000","min_quantity":"2.0000","cost_price":"30.0000","supplier":null},
+                {"id":2,"title":"Un","unit":"kg","quantity":"2.5000","min_quantity":"5.0000","cost_price":"6.0000","supplier":{"id":4,"name":"Aqro MMC","phone":"+994501112233"}},
+                {"id":3,"title":"Süd","unit":"l","quantity":"0.0000","min_quantity":"3.0000","cost_price":null,"supplier":null}
+              ]}}}
+        """.trimIndent()
+
+        val INVENTORY_2 = """
+            {"view":"inventory.index","data":{"units":{"pc":"ədəd","g":"q","kg":"kq","ml":"ml","l":"l"},
+              "items":{"current_page":2,"last_page":2,"total":5,"data":[
+                {"id":4,"title":"Şəkər","unit":"kg","quantity":"8.0000","min_quantity":"1.0000","cost_price":"2.0000","supplier":null},
+                {"id":5,"title":"Yağ","unit":"l","quantity":"1.0000","min_quantity":"1.0000","cost_price":"4.0000","supplier":null}
+              ]}}}
+        """.trimIndent()
+
+        val RETURNS = """
+            {"view":"returns.index","data":{"from":"2026-11-26T20:00:00.000000Z","to":"2026-11-27T19:59:59.999999Z",
+              "stats":{"voids":1,"void_amount":8,"refunds":1,"refund_amount":12.5,"waste_cost":3,"after_bill":1},
+              "returns":[
+                {"id":5,"kind":"refund","title":"Plov","quantity":2,"amount":"12.50","cost":"3.00","after_bill":true,"reason":"quality","note":"soyuq idi","stock_action":"restore",
+                 "created_at":"2026-11-27T10:15:00.000000Z","order":{"id":1,"token_no":12,"table":{"id":3,"title":"Masa 3"}},
+                 "order_creator":{"id":1,"name":"Aysel"},"requester":{"id":2,"name":"Kamran"},"approver":{"id":3,"name":"Rəşad"}},
+                {"id":4,"kind":"void","title":"Çay","quantity":1,"amount":"8.00","cost":"0.00","after_bill":false,"reason":"other","note":null,"stock_action":"waste",
+                 "created_at":"2026-11-27T09:00:00.000000Z","order":{"id":2,"token_no":13,"table":null},
+                 "order_creator":null,"requester":{"id":2,"name":"Kamran"},"approver":null}
+              ],"staff":[]}}
+        """.trimIndent()
+
+        val INVOICES = """
+            {"view":"invoices.index","data":{"canRefund":true,"terminals":[],
+              "invoices":{"current_page":2,"last_page":3,"total":51,"data":[
+                {"id":7,"number":"INV-0007","status":"paid","total":"45.50","refunded_total":"5.00","created_at":"2026-11-27T10:00:00.000000Z",
+                 "customer":{"id":1,"name":"Elvin","phone":"+99450"},"payment_type":{"id":1,"title":"Nağd"},
+                 "orders":[{"id":1,"token_no":12,"items":[]},{"id":2,"token_no":13,"items":[]}]},
+                {"id":6,"number":"INV-0006","status":"void","total":"10.00","refunded_total":"0.00","created_at":"2026-11-27T09:00:00.000000Z",
+                 "customer":null,"payment_type":{"id":2,"title":"Kart"},"orders":[{"id":3,"token_no":11,"items":[]}]}
+              ]}}}
+        """.trimIndent()
+
+        val RECEIPT = """
+            {"view":"print.receipt","data":{"invoice":{"id":7,"number":"INV-0007","status":"paid","created_at":"2026-11-27T10:00:00.000000Z",
+              "sub_total":"40.00","discount_total":"2.00","tax_total":"0.00","service_charge_total":"4.00","delivery_fee":"0.00","total":"45.50","refunded_total":"5.00",
+              "void_reason":null,"customer":null,"payment_type":{"id":1,"title":"Nağd"},"creator":{"id":2,"name":"Kamran"},
+              "orders":[{"id":1,"token_no":12,"table":{"id":3,"title":"Masa 3"},"creator":{"id":1,"name":"Aysel"},"items":[
+                {"id":1,"title":"Plov","variant_title":"Böyük","quantity":2,"price":"12.00","status":"served"},
+                {"id":2,"title":"Kola","variant_title":null,"quantity":1,"price":"2.00","status":"cancelled"},
+                {"id":3,"title":"Çay","variant_title":null,"quantity":1,"price":"0.00","gift_price":"1.50","status":"served"}
+              ]}]},
+              "tenant":{"id":1,"name":"Dükan"}}}
+        """.trimIndent()
         val DASHBOARD = """
             {"view":"dashboard","data":{
               "revenueToday":"1250.50","revenueChange":12.5,"ordersToday":42,"ordersChange":-3.2,"activeOrders":5,
