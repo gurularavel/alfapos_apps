@@ -430,6 +430,36 @@ class WaiterScreensTest {
         compose.onNodeWithText("PIN kodunuzu daxil edin").assertIsDisplayed()
     }
 
+    /** Fonda müddət keçib: önə qayıdandan dərhal sonrakı toxunuş masanı açmır, PIN ekranı çıxır. */
+    @Test
+    fun first_touch_after_returning_from_background_lands_on_pin() {
+        bootstrap = BOOTSTRAP.replace("\"is_admin\":false}", "\"is_admin\":false},\"terminalSettings\":{\"lockTimeout\":30}")
+        val state = loggedIn()
+        compose.runOnIdle { Snapshot.withMutableSnapshot { state.foreground = false } }
+        compose.waitForIdle()
+        now += 120_000
+
+        // onStart-sız qayıdış (ən pis hal): döngünün ilk saniyəsi keçmədən masaya toxunulur
+        compose.mainClock.autoAdvance = false
+        compose.runOnIdle { Snapshot.withMutableSnapshot { state.foreground = true } }
+        compose.onNodeWithText("Masa 1").performClick()
+        compose.mainClock.autoAdvance = true
+        compose.waitForIdle()
+        assertEquals(WaiterScreen.Pin, state.screen)
+        compose.onNodeWithText("PIN kodunuzu daxil edin").assertIsDisplayed()
+    }
+
+    /** MainActivity.onStart kimi: önə qayıdanda kilid toxunuşdan əvvəl yoxlanır. */
+    @Test
+    fun returning_to_foreground_locks_before_anything_else() {
+        bootstrap = BOOTSTRAP.replace("\"is_admin\":false}", "\"is_admin\":false},\"terminalSettings\":{\"lockTimeout\":30}")
+        val state = loggedIn()
+        compose.runOnIdle { Snapshot.withMutableSnapshot { state.foreground = false } }
+        now += 31_000
+        compose.runOnIdle { Snapshot.withMutableSnapshot { assertTrue(state.lockIfIdle()); state.foreground = true } }
+        assertEquals(WaiterScreen.Pin, state.screen)
+    }
+
     @Test
     fun no_idle_lock_when_the_site_turns_it_off() {
         val state = loggedIn()

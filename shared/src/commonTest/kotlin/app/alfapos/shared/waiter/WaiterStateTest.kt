@@ -35,6 +35,10 @@ class WaiterStateTest {
     private var calls = """{"calls":[{"id":"a1b2","table_id":3,"title":"Masa 3","floor":"Zal","time":"12:40","minutes":2}]}"""
     private val posts = mutableListOf<Pair<String, J>>()
 
+    /** Göndəriş sorğusu gəldi / buraxılır (sorğu gedərkən kilid testi). */
+    private var sendStarted: CompletableDeferred<Unit>? = null
+    private var sendGate: CompletableDeferred<Unit>? = null
+
     /** Hər sorğu: metod + yol. */
     private val requests = mutableListOf<String>()
 
@@ -45,6 +49,8 @@ class WaiterStateTest {
             "/native/bootstrap" -> respond(bootstrap, HttpStatusCode.OK, json)
             "/dashboard/orders/board" -> respond(board, HttpStatusCode.OK, json)
             "/dashboard/pos/orders" -> {
+                sendStarted?.complete(Unit)
+                sendGate?.await()
                 sent += J.parse((request.body as TextContent).text)
                 if (postOffline) throw Exception("connection reset")
                 respond(orderResponse, HttpStatusCode.OK, json)
@@ -257,6 +263,27 @@ class WaiterStateTest {
         } finally {
             app.alfapos.shared.clockOverride = null
         }
+    }
+
+    /** Sorğu gedərkən kilidlənib: göndərişin cavabı PIN ekranını Masalarla əvəz etmir. */
+    @Test
+    fun send_finishing_after_the_lock_keeps_the_pin_screen() = runTest {
+        val state = loggedIn()
+        state.openTable(state.table(1))
+        state.loadOrder(state.table(1))
+        state.cart.add(MenuItem(11, "Plov", 800, 1))
+        val started = CompletableDeferred<Unit>().also { sendStarted = it }
+        val gate = CompletableDeferred<Unit>().also { sendGate = it }
+        val sending = async { state.send() }
+        started.await()
+        state.lockIdle()
+        gate.complete(Unit)
+        sending.await()
+        assertEquals(1, sent.size)
+        assertEquals(WaiterScreen.Pin, state.screen)
+        assertNull(state.notice)
+        state.toTables()
+        assertEquals(WaiterScreen.Pin, state.screen)
     }
 
     @Test

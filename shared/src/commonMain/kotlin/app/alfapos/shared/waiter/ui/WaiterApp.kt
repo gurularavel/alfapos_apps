@@ -241,10 +241,17 @@ class WaiterState(
         lastActivity = nowMillis()
     }
 
-    /** Hərəkətsizlik müddəti keçibsə kilidləyir (kassanın App.kt döngüsü kimi). */
-    fun lockIfIdle() {
+    /**
+     * Hərəkətsizlik müddəti keçibsə kilidləyir (kassanın App.kt döngüsü kimi); kilidlədisə true.
+     * Toxunuşdan və önə qayıdışdan (onStart) əvvəl də çağırılır: fonda keçən vaxtdan sonra ilk toxunuş kilidi keçməsin.
+     */
+    fun lockIfIdle(): Boolean {
         val timeout = lockTimeout
-        if (timeout > 0 && signedIn && nowMillis() - lastActivity >= timeout * 1000L) lockIdle()
+        if (timeout > 0 && signedIn && nowMillis() - lastActivity >= timeout * 1000L) {
+            lockIdle()
+            return true
+        }
+        return false
     }
 
     /**
@@ -411,6 +418,8 @@ class WaiterState(
     }
 
     fun toTables() {
+        // Sorğu gedərkən kilidlənibsə PIN ekranı qalır
+        if (!signedIn) return
         error = null
         detail = null
         screen = WaiterScreen.Tables
@@ -433,9 +442,12 @@ class WaiterState(
             error = DUPLICATE_MESSAGE
             return
         }
-        notice = "${table.name}: sifariş mətbəxə getdi"
-        detail = null
-        screen = WaiterScreen.Tables
+        // Sorğu gedərkən kilidlənibsə PIN ekranı qalır; sifariş mətbəxə getdiyi üçün çek yenə çap olunur
+        if (signedIn) {
+            notice = "${table.name}: sifariş mətbəxə getdi"
+            detail = null
+            screen = WaiterScreen.Tables
+        }
         printKitchen(result)
         refreshTables(quiet = true)
     }
@@ -798,17 +810,19 @@ fun WaiterApp(state: WaiterState) {
     ) {
         // Avtomatik kilid: saniyədə bir yoxlanır (tətbiq önədə olanda); fonda keçən vaxt da sayılır
         LaunchedEffect(state.signedIn, state.lockTimeout, state.foreground) {
+            // Əvvəl yoxlanır, sonra gözlənilir: önə qayıdanda ilk saniyədə də kilid gecikmir
             while (state.signedIn && state.lockTimeout > 0 && state.foreground) {
+                if (state.lockIfIdle()) break
                 delay(1_000)
-                state.lockIfIdle()
             }
         }
         // Hər toxunuş (uşaq elementlərdən əvvəl, Initial keçidində) hərəkətsizlik taymerini sıfırlayır
         Box(
             Modifier.fillMaxSize().pointerInput(Unit) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                    state.touched()
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    // Müddət keçibsə toxunuş əvvəl kilidləyir və altdakı düyməyə çatmır (masa açılmır)
+                    if (state.lockIfIdle()) down.consume() else state.touched()
                 }
             },
         ) {

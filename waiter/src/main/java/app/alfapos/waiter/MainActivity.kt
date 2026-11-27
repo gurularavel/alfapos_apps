@@ -60,6 +60,8 @@ class MainActivity : ComponentActivity() {
     /** Fon yoxlamaları (masalar, çağırışlar) yalnız tətbiq görünəndə gedir. */
     override fun onStart() {
         super.onStart()
+        // Fonda müddət keçibsə ilk toxunuşdan əvvəl PIN ekranı
+        state.lockIfIdle()
         state.foreground = true
     }
 
