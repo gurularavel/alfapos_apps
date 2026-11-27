@@ -1,0 +1,16 @@
+.gradle/
+.idea/
+.kotlin/
+build/
+local.properties
+captures/
+*.iml
+*.apk
+*.aab
+dist/
+.superpowers/
+
+# İmzalama açarı heç vaxt repoya düşməməlidir
+keystore.properties
+*.jks
+*.keystore
