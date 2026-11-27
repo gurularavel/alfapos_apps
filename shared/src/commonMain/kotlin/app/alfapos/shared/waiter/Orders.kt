@@ -7,6 +7,10 @@ import androidx.compose.runtime.setValue
 import app.alfapos.shared.net.ApiClient
 import app.alfapos.shared.net.ApiError
 import app.alfapos.shared.net.J
+import app.alfapos.shared.print.Bill
+import app.alfapos.shared.print.BillLine
+import app.alfapos.shared.print.KitchenTicket
+import app.alfapos.shared.print.TransferInfo
 import app.alfapos.shared.utcOffsetMinutes
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
@@ -134,8 +138,17 @@ data class CartLine(
     }
 }
 
-/** Göndərişin nəticəsi: `duplicate` — server bu `client_uuid`-i əvvəl qəbul edib, yeni sifariş yaratmayıb. */
-data class SentOrder(val orderId: Long, val duplicate: Boolean)
+/**
+ * Göndərişin nəticəsi: `duplicate` — server bu `client_uuid`-i əvvəl qəbul edib, yeni sifariş yaratmayıb.
+ * `printDepartments` — kassada çap olunan şöbələr (cavabın `print_departments`-i; null — şöbəsiz, "0" kimi gedir).
+ */
+data class SentOrder(val orderId: Long, val duplicate: Boolean, val printDepartments: List<Long?> = emptyList()) {
+    /** native/orders/{id}/kitchen?departments=... üçün (kassanın printKitchen-i). */
+    val departmentsQuery: String get() = printDepartments.joinToString(",") { it?.toString() ?: "0" }
+}
+
+/** Köçürmənin nəticəsi: serverin mesajı və köçürmə çekinin sorğusu (`slip_url`-in `?`-dən sonrakı hissəsi). */
+data class Moved(val message: String, val slipQuery: String?)
 
 /** Masada artıq verilmiş məhsul (orders.board): `detail` — variant və əlavələr, `status` — mətbəx statusunun adı. */
 data class OrderLine(
@@ -154,6 +167,30 @@ class Board(val tables: List<TableCard>, private val groups: List<J>) {
     /** Masanın açıq hesabı; masa boşdursa null. */
     fun detailForTable(tableId: Long): OrderDetail? =
         groups.firstOrNull { it["is_table"].bool && tableIdOf(it) == tableId && it["unpaid_ids"].items.isNotEmpty() }?.let(::detail)
+
+    /**
+     * Masanın hesab çeki (kassanın Documents.check-i): ödənilməmiş sifarişlərin ləğv olunmamış məhsulları,
+     * abunə haqqı, çatdırılma haqqı, depozitə qədər fərq və ödəniləcək cəm. Masa boşdursa null.
+     */
+    fun billForTable(tableId: Long): Bill? {
+        val group = groups.firstOrNull { it["is_table"].bool && tableIdOf(it) == tableId && it["unpaid_ids"].items.isNotEmpty() } ?: return null
+        val unpaid = group["orders"].items.filter { it["payment_status"].str != "paid" }
+        val delivery = unpaid.firstOrNull { !it["delivery"].isNull && !it["delivery"]["address"].str.isNullOrBlank() }?.get("delivery")
+        return Bill(
+            title = group["title"].str.orEmpty(),
+            lines = unpaid.flatMap { order ->
+                order["items"].items.filter { it["status"].str != "cancelled" }.map {
+                    BillLine(it["title"].str.orEmpty(), it["variant"].str?.takeIf { v -> v.isNotBlank() }, it["gift"].bool, it["qty"].long, it["price"].cents, it["total"].cents)
+                }
+            },
+            hourly = if (group["hourly"].isNull) 0 else group["hourly"]["amount"].cents,
+            deliveryFee = unpaid.sumOf { it["delivery"]["fee"].cents },
+            depositTopup = group["deposit_topup"].cents,
+            due = group["due"].cents,
+            deliveryAddress = delivery?.get("address")?.str,
+            deliveryPhone = delivery?.get("phone")?.str?.takeIf { it.isNotBlank() },
+        )
+    }
 
     /** Sifarişin aid olduğu qrupun hesabı. */
     fun detailForOrder(orderId: Long): OrderDetail? =
@@ -268,13 +305,25 @@ data class ReservationDraft(
  * `offsetMinutes` — telefonun saat qurşağı (rezervlərin UTC vaxtını yerliyə çevirmək üçün; testdə sabit).
  */
 class WaiterOrders(private val api: ApiClient, private val offsetMinutes: (Long) -> Int = ::utcOffsetMinutes) {
-    /** Məhsulun (və ya bir hissəsinin) başqa masaya köçürülməsi; dolu masada həmin hesaba əlavə olunur. Serverin mesajı. */
-    suspend fun moveItem(itemId: Long, toTableId: Long, quantity: Int): String =
-        api.post("dashboard/orders/items/$itemId/move", mapOf("to_table_id" to toTableId, "quantity" to quantity))["message"].str ?: "Köçürüldü."
+    /** Məhsulun (və ya bir hissəsinin) başqa masaya köçürülməsi; dolu masada həmin hesaba əlavə olunur. */
+    suspend fun moveItem(itemId: Long, toTableId: Long, quantity: Int): Moved =
+        moved(api.post("dashboard/orders/items/$itemId/move", mapOf("to_table_id" to toTableId, "quantity" to quantity)))
 
     /** Masanın bütün açıq hesabı başqa masaya keçir (dolu masada hesablar birləşir). */
-    suspend fun transfer(fromTableId: Long, toTableId: Long): String =
-        api.post("dashboard/orders/transfer", mapOf("from_table_id" to fromTableId, "to_table_id" to toTableId))["message"].str ?: "Köçürüldü."
+    suspend fun transfer(fromTableId: Long, toTableId: Long): Moved =
+        moved(api.post("dashboard/orders/transfer", mapOf("from_table_id" to fromTableId, "to_table_id" to toTableId)))
+
+    private fun moved(response: J) = Moved(
+        response["message"].str ?: "Köçürüldü.",
+        response["slip_url"].str?.substringAfter('?', "")?.takeIf { it.isNotBlank() },
+    )
+
+    /** Mətbəx çeki (kassanın printKitchenTickets-i): `departments` — "5,0" kimi; null — bütün şöbələr bir çekdə. */
+    suspend fun kitchenTicket(orderId: Long, departments: String?): KitchenTicket =
+        KitchenTicket.from(api.get("native/orders/$orderId/kitchen" + (departments?.let { "?departments=$it" } ?: "")))
+
+    /** Köçürmə çeki: sorğu köçürmə cavabının `slip_url`-indən (`ids=...`). */
+    suspend fun transferSlip(query: String): TransferInfo = TransferInfo.from(api.get("native/transfer-slip?$query"))
 
     /** Cavabsız çağırışlar (bu işçinin masaları). */
     suspend fun calls(): List<WaiterCall> = api.get("dashboard/waiter-calls")["calls"].items.map {
@@ -356,7 +405,7 @@ class WaiterOrders(private val api: ApiClient, private val offsetMinutes: (Long)
             ),
         )
         val id = response["order"]["id"].longOrNull ?: throw ApiError(0, "Serverin cavabı oxunmadı.")
-        return SentOrder(id, response["duplicate"].bool)
+        return SentOrder(id, response["duplicate"].bool, response["print_departments"].items.map { it["id"].longOrNull })
     }
 
     companion object {

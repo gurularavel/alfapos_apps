@@ -14,6 +14,10 @@ import androidx.compose.ui.test.performTextInput
 import app.alfapos.shared.net.ApiClient
 import app.alfapos.shared.net.J
 import app.alfapos.shared.net.SessionExpired
+import app.alfapos.shared.print.DocPrinter
+import app.alfapos.shared.print.PrintDoc
+import app.alfapos.shared.print.PrintFailed
+import app.alfapos.shared.print.PrinterAddresses
 import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
 import app.alfapos.shared.store.MemoryStore
@@ -56,6 +60,20 @@ class WaiterScreensTest {
     private val posts = java.util.Collections.synchronizedList(mutableListOf<Pair<String, J>>())
     @Volatile private var bootstrap = BOOTSTRAP
     @Volatile private var callsJson = """{"calls":[]}"""
+    @Volatile private var sendJson = """{"message":"Sifariş mətbəxə göndərildi.","order":{"id":43,"token_no":9}}"""
+    private val printerStore = MemoryStore()
+    private val printer = FakePrinter()
+
+    /** Printerin yerinə: nəyin hara çap olunduğunu yazır, istəsək xəta atır. */
+    private class FakePrinter : DocPrinter {
+        @Volatile var fail: String? = null
+        val printed = java.util.Collections.synchronizedList(mutableListOf<Pair<String, PrintDoc>>())
+
+        override suspend fun print(address: String, doc: PrintDoc) {
+            fail?.let { throw PrintFailed(it) }
+            printed += address to doc
+        }
+    }
 
     private val engine = MockEngine { request ->
         if (offline) throw java.io.IOException("no route")
@@ -66,9 +84,10 @@ class WaiterScreensTest {
             "/dashboard/pos/orders" -> {
                 sendGate?.await()
                 sent += J.parse((request.body as TextContent).text)
-                respond("""{"message":"Sifariş mətbəxə göndərildi.","order":{"id":43,"token_no":9}}""", HttpStatusCode.OK, json)
+                respond(sendJson, HttpStatusCode.OK, json)
             }
             "/dashboard/waiter-calls" -> respond(callsJson, HttpStatusCode.OK, json)
+            "/native/orders/43/kitchen" -> respond(KITCHEN, HttpStatusCode.OK, json)
             "/dashboard/reservations" -> if (request.method.value == "GET") respond(RESERVATIONS, HttpStatusCode.OK, json) else {
                 posts += request.url.encodedPath to J.parse((request.body as TextContent).text)
                 respond("""{"ok":true,"message":"Rezerv əlavə edildi."}""", HttpStatusCode.OK, json)
@@ -81,7 +100,10 @@ class WaiterScreensTest {
     }
 
     private fun newState(): WaiterState =
-        WaiterState(WaiterAuth(store, client = { server -> ApiClient(server, engine) }), store, deviceName = "Test telefonu")
+        WaiterState(
+            WaiterAuth(store, client = { server -> ApiClient(server, engine) }), store, deviceName = "Test telefonu",
+            printers = PrinterAddresses(printerStore), printer = printer,
+        )
 
     private fun pairedStore() = store.save(Connection("https://alfapos.app", "K1", "Dükan", false))
 
@@ -399,6 +421,62 @@ class WaiterScreensTest {
         compose.onNodeWithText("AlfaPOS Ofisiant").assertIsDisplayed()
     }
 
+    @Test
+    fun printer_settings_from_tables_menu_saves_addresses() {
+        bootstrap = BOOTSTRAP.replace("\"tables\":[", "\"departments\":[{\"id\":5,\"name\":\"Bar\",\"print_at\":\"pos\"},{\"id\":7,\"name\":\"Qəlyan\",\"print_at\":\"none\"}],\"tables\":[")
+        val state = loggedIn()
+        compose.onNodeWithContentDescription("Daha çox").performClick()
+        screenShot("tables_menu")
+        compose.onNodeWithText("Printerlər").performClick()
+        settle { state.screen == WaiterScreen.Printers }
+        compose.onNodeWithText("Bar printeri (boş = mətbəx printeri)").assertIsDisplayed()
+        compose.onNodeWithText("Qəlyan printeri (boş = mətbəx printeri)").assertDoesNotExist()
+        compose.onNodeWithTag("printer_receipt").performTextInput("192.168.1.50")
+        compose.onNodeWithTag("printer_department_5").performTextInput("192.168.1.55")
+        shot("printers")
+        compose.onNodeWithText("Saxla").performClick()
+        assertEquals("192.168.1.50", printerStore.get("printer.receipt"))
+        assertEquals("192.168.1.55", printerStore.get("printer.kitchen.5"))
+        compose.onNodeWithText("Printer ayarları saxlanıldı.").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Geri").performClick()
+        settle { state.screen == WaiterScreen.Tables }
+    }
+
+    @Test
+    fun check_button_prints_table_bill() {
+        printerStore.set("printer.receipt", "10.0.0.1")
+        val state = loggedIn()
+        compose.onNodeWithText("Masa 3").performClick()
+        settle { state.detail != null }
+        shot("order_check_button")
+        compose.onNodeWithContentDescription("Hesab çeki").performClick()
+        settle { printer.printed.isNotEmpty() }
+        val (address, doc) = printer.printed.single()
+        assertEquals("10.0.0.1", address)
+        assertEquals("Masa 3", (doc as PrintDoc.Check).bill.title)
+    }
+
+    @Test
+    fun kitchen_print_failure_shows_banner_but_order_is_sent() {
+        bootstrap = BOOTSTRAP.replace("\"tables\":[", "\"autoPrintKot\":true,\"tables\":[")
+        sendJson = """{"message":"ok","order":{"id":43,"token_no":9},"print_departments":[{"id":null,"name":"Mətbəx"}]}"""
+        printerStore.set("printer.kitchen", "10.0.0.9")
+        printer.fail = "Printerə çatmaq olmadı (10.0.0.9:9100): connect timed out"
+        val state = loggedIn()
+        compose.onNodeWithText("Masa 1").performClick()
+        compose.onNodeWithText("Menyu").performClick()
+        compose.onNodeWithTag("add_11").performClick()
+        compose.onNodeWithText("Səbət · 1").performClick()
+        compose.onNodeWithTag("send").performClick()
+        settle { state.screen == WaiterScreen.Tables && state.printError != null }
+        assertEquals(1, sent.size)
+        assertTrue(state.cart.lines.isEmpty())
+        compose.onNodeWithText("Masa 1: sifariş mətbəxə getdi").assertIsDisplayed()
+        compose.onNodeWithTag("print_error").assertIsDisplayed()
+        compose.onNodeWithText("Mətbəx çeki: Printerə çatmaq olmadı (10.0.0.9:9100): connect timed out").assertIsDisplayed()
+        shot("tables_print_error")
+    }
+
     companion object {
         /** Bu günün rezervi (server UTC verir). */
         val RESERVATIONS: String
@@ -433,6 +511,11 @@ class WaiterScreensTest {
                {"id":3,"title":"Masa 3","floor":"Zal","seats":2},
                {"id":4,"title":"Kabinet","floor":"Zal","seats":8}
              ]}
+        """.trimIndent()
+
+        val KITCHEN = """
+            {"shop":"Dükan","token":9,"place":"Zalda · Zal · Masa 1","time":"27.11.2026 13:05 · Aysel","is_addition":false,"show_prices":false,
+             "slips":[{"department_id":null,"title":"MƏTBƏX ÇEKİ (KOT)","groups":[{"name":"Mətbəx","items":[{"qty":1,"title":"Plov","total":8}]}]}]}
         """.trimIndent()
 
         val BOARD = """

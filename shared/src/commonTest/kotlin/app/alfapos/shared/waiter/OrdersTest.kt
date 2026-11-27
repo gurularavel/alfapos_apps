@@ -283,9 +283,10 @@ class OrdersTest {
     @Test
     fun move_item_posts_target_and_quantity() = runTest {
         var request: HttpRequestData? = null
-        val orders = WaiterOrders(api { request = it; """{"message":"Köçürüldü.","to_table_id":7,"slip_url":"x"}""" })
-        val message = orders.moveItem(itemId = 5, toTableId = 7, quantity = 2)
-        assertEquals("Köçürüldü.", message)
+        val orders = WaiterOrders(api { request = it; """{"message":"Köçürüldü.","to_table_id":7,"slip_url":"https://alfapos.app/dashboard/orders/transfer-slip?ids=44"}""" })
+        val moved = orders.moveItem(itemId = 5, toTableId = 7, quantity = 2)
+        assertEquals("Köçürüldü.", moved.message)
+        assertEquals("ids=44", moved.slipQuery)
         val sent = request!!
         assertEquals(HttpMethod.Post, sent.method)
         assertEquals("/dashboard/orders/items/5/move", sent.url.encodedPath)
@@ -297,8 +298,9 @@ class OrdersTest {
     fun transfer_posts_both_tables() = runTest {
         var request: HttpRequestData? = null
         val orders = WaiterOrders(api { request = it; """{"message":"Masa 3 → Masa 7 köçürüldü.","to_table_id":7}""" })
-        val message = orders.transfer(fromTableId = 3, toTableId = 7)
-        assertEquals("Masa 3 → Masa 7 köçürüldü.", message)
+        val moved = orders.transfer(fromTableId = 3, toTableId = 7)
+        assertEquals("Masa 3 → Masa 7 köçürüldü.", moved.message)
+        assertEquals(null, moved.slipQuery)
         val sent = request!!
         assertEquals(HttpMethod.Post, sent.method)
         assertEquals("/dashboard/orders/transfer", sent.url.encodedPath)

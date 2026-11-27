@@ -23,6 +23,13 @@ object Dates {
         return day(days) to "${two(hour)}:00"
     }
 
+    /** Çekdəki an: "27.11.2026 14:05" (telefonun yerli vaxtı). */
+    fun stamp(now: Long = nowMillis(), offset: (Long) -> Int = ::utcOffsetMinutes): String {
+        val local = now + offset(now) * 60_000L
+        val minutes = local.mod(DAY_MS) / 60_000L
+        return shown(day(local.floorDiv(DAY_MS))) + " ${two(minutes / 60)}:${two(minutes % 60)}"
+    }
+
     fun shift(day: String, days: Int): String = parseDay(day)?.let { day(it + days) } ?: day
 
     /** "Bu gün", "Sabah" və ya "20.11.2026". */

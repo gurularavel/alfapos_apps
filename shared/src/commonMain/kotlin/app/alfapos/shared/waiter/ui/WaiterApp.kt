@@ -68,6 +68,13 @@ import app.alfapos.shared.net.ApiError
 import app.alfapos.shared.net.Money
 import app.alfapos.shared.net.Offline
 import app.alfapos.shared.net.SessionExpired
+import app.alfapos.shared.print.DocPrinter
+import app.alfapos.shared.print.PrintDoc
+import app.alfapos.shared.print.PrintFailed
+import app.alfapos.shared.print.PrintSettings
+import app.alfapos.shared.print.PrinterAddresses
+import app.alfapos.shared.print.ReceiptPrinter
+import app.alfapos.shared.store.MemoryStore
 import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
 import app.alfapos.shared.waiter.Dates
@@ -78,7 +85,9 @@ import app.alfapos.shared.waiter.OrderLine
 import app.alfapos.shared.waiter.Reservation
 import app.alfapos.shared.waiter.ReservationDay
 import app.alfapos.shared.waiter.ReservationDraft
+import app.alfapos.shared.waiter.Moved
 import app.alfapos.shared.waiter.Seating
+import app.alfapos.shared.waiter.SentOrder
 import app.alfapos.shared.waiter.Staff
 import app.alfapos.shared.waiter.TableCard
 import app.alfapos.shared.waiter.WaiterAuth
@@ -87,6 +96,11 @@ import app.alfapos.shared.waiter.WaiterCart
 import app.alfapos.shared.waiter.WaiterMenu
 import app.alfapos.shared.waiter.WaiterOrders
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 
 /** Ofisiant tətbiqinin ekranları: qoşulma kodu, PIN, masalar, masanın hesabı, menyu, çağırışlar, rezervlər. */
@@ -98,6 +112,7 @@ sealed interface WaiterScreen {
     data class Menu(val table: TableCard) : WaiterScreen
     data object Calls : WaiterScreen
     data object Reservations : WaiterScreen
+    data object Printers : WaiterScreen
 }
 
 /**
@@ -111,6 +126,11 @@ class WaiterState(
     private val store: ConnectionStore,
     val deviceName: String = "Ofisiant telefonu",
     val appVersion: String = "1.0.0",
+    /** Bu telefonun printer ünvanları (Printerlər ekranı). */
+    val printers: PrinterAddresses = PrinterAddresses(MemoryStore()),
+    private val printer: DocPrinter = ReceiptPrinter(),
+    /** Çap ekrandan asılı deyil: göndərişdən sonra Masalar açılanda da davam edir. */
+    private val printScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
     private val saved = store.load()
 
@@ -123,6 +143,18 @@ class WaiterState(
     private var running: Int by mutableStateOf(0)
     val busy: Boolean get() = running > 0
     var error: String? by mutableStateOf(null)
+        private set
+
+    /** Çap alınmadı (sifariş, köçürmə yerindədir): Masalar və hesab ekranında qırmızı zolaq. */
+    var printError: String? by mutableStateOf(null)
+        private set
+
+    /** Hesab çeki çap olunur: düymə bağlıdır. */
+    var printingCheck: Boolean by mutableStateOf(false)
+        private set
+
+    /** Bootstrap-dakı çap ayarları (avtomatik mətbəx çeki, kağız eni, şöbələr). */
+    var printSettings: PrintSettings by mutableStateOf(PrintSettings())
         private set
 
     /** Uğurlu əməliyyatın mesajı (Masalar ekranında yaşıl zolaq). */
@@ -230,6 +262,7 @@ class WaiterState(
             if (staff?.id != user.id) cart.clear()
             staff = user
             menu = WaiterMenu.from(auth.bootstrap)
+            printSettings = PrintSettings.from(auth.bootstrap)
             clearModes()
             tables = emptyList()
             notice = null
@@ -317,6 +350,7 @@ class WaiterState(
         WaiterScreen.Tables -> if (moving != null || transferring != null) { clearModes(); true } else false
         WaiterScreen.Calls -> { toTables(); true }
         WaiterScreen.Reservations -> { if (reservationDraft != null) reservationDraft = null else toTables(); true }
+        WaiterScreen.Printers -> { notice = null; toTables(); true }
         else -> false
     }
 
@@ -357,6 +391,7 @@ class WaiterState(
         notice = "${table.name}: sifariş mətbəxə getdi"
         detail = null
         screen = WaiterScreen.Tables
+        printKitchen(result)
         refreshTables(quiet = true)
     }
 
@@ -414,16 +449,18 @@ class WaiterState(
     }
 
     private suspend fun moveTo(move: ItemMove, target: TableCard) {
-        val message = guarded { orders().moveItem(move.itemId, target.id, move.quantity) } ?: return
+        val moved = guarded { orders().moveItem(move.itemId, target.id, move.quantity) } ?: return
         moving = null
-        notice = message
+        notice = moved.message
+        printTransferSlip(moved)
         refreshTables(quiet = true)
     }
 
     private suspend fun transferTo(from: TableCard, target: TableCard) {
-        val message = guarded { orders().transfer(from.id, target.id) } ?: return
+        val moved = guarded { orders().transfer(from.id, target.id) } ?: return
         transferring = null
-        notice = message
+        notice = moved.message
+        printTransferSlip(moved)
         refreshTables(quiet = true)
     }
 
@@ -522,6 +559,114 @@ class WaiterState(
         loadReservations()
     }
 
+    // ---- Çap ----
+
+    /** Printerlər ekranı (Masalar → ⋮ → Printerlər); admin PIN-i istənmir. */
+    fun openPrinters() {
+        clearModes()
+        error = null
+        notice = null
+        printError = null
+        screen = WaiterScreen.Printers
+    }
+
+    fun printersSaved() {
+        notice = "Printer ayarları saxlanıldı."
+    }
+
+    /** "Sınaq" çapı: nəticə Printerlər ekranında görünür. */
+    fun testPrint(address: String) {
+        notice = null
+        if (address.isBlank()) {
+            printError = "Sınaq çapı: Printer təyin olunmayıb."
+            return
+        }
+        background("Sınaq çapı") {
+            printer.print(address, PrintDoc.Test(printSettings, deviceName, Dates.stamp()))
+            notice = "Sınaq çapı göndərildi."
+        }
+    }
+
+    /** Masanın hesab çeki (kassanın printCheck-i): təzə lövhədən, qəbz printerinə. */
+    fun printCheck(table: TableCard) {
+        val address = printers.receipt
+        if (address.isBlank()) {
+            printError = "Qəbz printeri təyin olunmayıb: Masalar → ⋮ → Printerlər."
+            return
+        }
+        if (printingCheck) return
+        printingCheck = true
+        background("Hesab çeki", onDone = { printingCheck = false }) {
+            val bill = orders().fetchBoard().billForTable(table.id) ?: throw ApiError(0, "Masanın açıq hesabı yoxdur.")
+            printer.print(address, PrintDoc.Check(printSettings, bill, Dates.stamp()))
+        }
+    }
+
+    /**
+     * Mətbəx çeki (kassanın printKitchen-i): sayt "avtomatik mətbəx çeki" deyirsə, cavabdakı hər şöbənin çeki öz printerinə.
+     * Telefonda printer yazılmayıbsa səssizcə keçilir: çeki kassa və ya mətbəxin çap stansiyası çap edir.
+     */
+    private fun printKitchen(sent: SentOrder) {
+        if (!printSettings.autoPrintKot || sent.printDepartments.isEmpty()) return
+        if (!printers.anyConfigured(printSettings.departments)) return
+        background("Mətbəx çeki") {
+            val ticket = orders().kitchenTicket(sent.orderId, sent.departmentsQuery)
+            var failure: PrintFailed? = null
+            ticket.slips.forEach { slip ->
+                val address = printers.kitchen(slip.departmentId)
+                if (address.isBlank()) return@forEach
+                // Bir printer alınmasa da o biri şöbələrin çeki çap olunur
+                try {
+                    printer.print(address, PrintDoc.Kitchen(printSettings, ticket, slip))
+                } catch (e: PrintFailed) {
+                    failure = e
+                }
+            }
+            failure?.let { throw it }
+        }
+    }
+
+    /** Köçürmədən sonra mətbəxə köçürmə çeki (kassanın printTransferSlip-i); serverin xətası köçürməni dayandırmır və göstərilmir. */
+    private fun printTransferSlip(moved: Moved) {
+        val query = moved.slipQuery ?: return
+        val address = printers.kitchen(null)
+        if (address.isBlank()) return
+        background("Köçürmə çeki", ignoreServerErrors = true) {
+            printer.print(address, PrintDoc.Transfer(printSettings, orders().transferSlip(query)))
+        }
+    }
+
+    private val printJobs = mutableListOf<Job>()
+
+    /**
+     * Çap fonda gedir: ekran dəyişəndə dayanmır, sifarişi və köçürməni geri qaytarmır. Alınmasa [printError] zolağı çıxır.
+     * Sessiya bitibsə də PIN ekranı açılmır — yalnız mesaj.
+     */
+    private fun background(label: String, ignoreServerErrors: Boolean = false, onDone: () -> Unit = {}, block: suspend () -> Unit) {
+        printError = null
+        printJobs.removeAll { it.isCompleted }
+        printJobs += printScope.launch {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: PrintFailed) {
+                printError = "$label: ${e.message}"
+            } catch (e: ApiError) {
+                if (!ignoreServerErrors) printError = "$label: ${e.message}"
+            } catch (e: Exception) {
+                printError = "$label: ${e.message ?: e::class.simpleName}"
+            } finally {
+                onDone()
+            }
+        }
+    }
+
+    /** Fon çaplarının bitməsini gözləyir (testlər üçün). */
+    internal suspend fun awaitPrinting() {
+        printJobs.toList().joinAll()
+    }
+
     // ---- Bağlantı ----
 
     /** "Bağlantını dəyiş": işçi çıxır, saxlanmış qoşulma silinir, qoşma ekranı açılır (yeni kod lazımdır). */
@@ -585,6 +730,7 @@ fun WaiterApp(state: WaiterState) {
             is WaiterScreen.Menu -> MenuScreen(state, screen.table)
             WaiterScreen.Calls -> CallsScreen(state)
             WaiterScreen.Reservations -> ReservationsScreen(state)
+            WaiterScreen.Printers -> PrinterSettingsScreen(state)
         }
     }
 }

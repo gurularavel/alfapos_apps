@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.EditNote
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.SwapHoriz
@@ -75,9 +76,16 @@ fun OrderScreen(state: WaiterState, table: TableCard) {
             onBack = { state.back() },
         ) {
             // Masanın bütün hesabı başqa masaya (kassanın "Masanı köçür"-ü)
+            // Masanın hesab çeki (kassanın "Hesab çeki"): qəbz printerinə
+            if (detail != null) {
+                PhoneIcon(Icons.Filled.Print, "Hesab çeki", tint = if (state.printingCheck) Palette.Zinc400 else Palette.Zinc700) {
+                    state.printCheck(table)
+                }
+            }
             if (detail?.tableId != null && !state.sending) PhoneIcon(Icons.Filled.SwapHoriz, "Masanı köçür") { state.startTransfer() }
         }
         state.error?.let { Banner(it, error = true) }
+        state.printError?.let { Banner(it, error = true, tag = "print_error") }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),

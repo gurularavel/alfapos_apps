@@ -26,10 +26,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.EventNote
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -89,13 +93,14 @@ fun TablesScreen(state: WaiterState) {
             if (state.canReserve) PhoneIcon(Icons.Filled.EventNote, "Rezervlər") { state.openReservations() }
             CallsIcon(state.calls.size) { state.openCalls() }
             PhoneIcon(Icons.Filled.Refresh, "Yenilə") { scope.launch { state.refreshTables() } }
-            PhoneIcon(Icons.AutoMirrored.Filled.Logout, "Çıxış") { scope.launch { state.logout() } }
+            TablesMenu(state)
         }
         if (state.calls.isNotEmpty()) CallsBanner(state)
         if (from != null) ModeBanner("${from.name} köçürülür — hədəf masaya toxunun (dolu masa seçilsə hesablar birləşir)") { state.clearModes() }
         if (move != null) ModeBanner("${move.quantity} × ${move.title} köçürülür — hədəf masaya toxunun") { state.clearModes() }
         state.notice?.let { Banner(it, error = false) }
         state.error?.let { Banner(it, error = true) }
+        state.printError?.let { Banner(it, error = true, tag = "print_error") }
         if (zones.size > 1) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),
@@ -135,6 +140,28 @@ fun TablesScreen(state: WaiterState) {
             dismissButton = { TextButton(onClick = { state.cancelMerge() }) { Text("Ləğv et", fontSize = 16.sp) } },
             containerColor = Color.White,
         )
+    }
+}
+
+/** Başlığın "⋮" menyusu: Printerlər (admin PIN-i istənmir) və Çıxış. */
+@Composable
+private fun TablesMenu(state: WaiterState) {
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    Box {
+        PhoneIcon(Icons.Filled.MoreVert, "Daha çox") { open = true }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = Color.White) {
+            DropdownMenuItem(
+                text = { Text("Printerlər", fontSize = 16.sp) },
+                leadingIcon = { Icon(Icons.Filled.Print, null, tint = Palette.Zinc700) },
+                onClick = { open = false; state.openPrinters() },
+            )
+            DropdownMenuItem(
+                text = { Text("Çıxış", fontSize = 16.sp) },
+                leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, null, tint = Palette.Zinc700) },
+                onClick = { open = false; scope.launch { state.logout() } },
+            )
+        }
     }
 }
 

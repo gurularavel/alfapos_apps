@@ -40,6 +40,13 @@ kotlin {
             implementation("io.ktor:ktor-client-mock:3.0.3")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
         }
+        // Çapın şəkli (android.graphics) və TCP testləri: Robolectric, waiter modulu ilə eyni versiya
+        val androidUnitTest by getting {
+            dependencies {
+                implementation("junit:junit:4.13.2")
+                implementation("org.robolectric:robolectric:4.14.1")
+            }
+        }
     }
 }
 
@@ -52,5 +59,8 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
     }
 }
