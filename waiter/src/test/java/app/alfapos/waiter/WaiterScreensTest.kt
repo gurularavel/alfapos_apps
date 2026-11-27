@@ -1,13 +1,17 @@
 package app.alfapos.waiter
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
-import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import app.alfapos.shared.net.ApiClient
+import app.alfapos.shared.net.J
 import app.alfapos.shared.net.SessionExpired
 import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
@@ -21,8 +25,10 @@ import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -42,17 +48,21 @@ class WaiterScreensTest {
 
     private val json = headersOf(HttpHeaders.ContentType, "application/json")
     private val store = ConnectionStore(MemoryStore())
-    private var offline = false
+    @Volatile private var offline = false
+    @Volatile private var sendGate: CompletableDeferred<Unit>? = null
+    private val sent = java.util.Collections.synchronizedList(mutableListOf<J>())
 
     private val engine = MockEngine { request ->
         if (offline) throw java.io.IOException("no route")
         when (request.url.encodedPath) {
             "/native/pair" -> respond("""{"key":"K1","shop":"Dükan"}""", HttpStatusCode.OK, json)
-            "/native/bootstrap" -> respond(
-                """{"user":{"id":7,"name":"Aysel","scopes":["ORDERS"],"is_admin":false}}""",
-                HttpStatusCode.OK,
-                json,
-            )
+            "/native/bootstrap" -> respond(BOOTSTRAP, HttpStatusCode.OK, json)
+            "/dashboard/orders/board" -> respond(if (sent.isEmpty()) BOARD else BOARD_AFTER_SEND, HttpStatusCode.OK, json)
+            "/dashboard/pos/orders" -> {
+                sendGate?.await()
+                sent += J.parse((request.body as TextContent).text)
+                respond("""{"message":"Sifariş mətbəxə göndərildi.","order":{"id":43,"token_no":9}}""", HttpStatusCode.OK, json)
+            }
             else -> respond("{}", HttpStatusCode.OK, json)
         }
     }
@@ -133,23 +143,87 @@ class WaiterScreensTest {
     }
 
     @Test
-    fun correct_pin_opens_home() {
-        pairedStore()
-        val state = newState()
-        compose.setContent { WaiterApp(state) }
-        enterPin("1234")
-        settle { state.screen is WaiterScreen.Home }
-        compose.onNodeWithText("Salam, Aysel").assertIsDisplayed()
-        shot("home")
+    fun correct_pin_opens_tables() {
+        loggedIn()
+        compose.onNodeWithText("Masalar").assertIsDisplayed()
+        compose.onNodeWithText("Aysel · Dükan").assertIsDisplayed()
+    }
+
+    @Test
+    fun tables_screen_shows_busy_tables() {
+        loggedIn()
+        compose.onNodeWithTag("table_3").assertIsDisplayed()
+        compose.onNodeWithText("Masa 3").assertIsDisplayed()
+        compose.onNodeWithText("18.50 ₼").assertIsDisplayed()
+        compose.onNodeWithText("Masa 1").assertIsDisplayed()
+        compose.onNodeWithTag("table_1").assertIsDisplayed()
+        shot("tables")
+    }
+
+    @Test
+    fun order_screen_shows_lines_and_total() {
+        val state = loggedIn()
+        compose.onNodeWithText("Masa 3").performClick()
+        settle { state.detail != null }
+        compose.onNodeWithText("Plov").assertIsDisplayed()
+        compose.onNodeWithText("Çay").assertIsDisplayed()
+        compose.onNodeWithText("* Acı olmasın").assertIsDisplayed()
+        compose.onNodeWithTag("order_total").assertTextEquals("18.50 ₼")
+        compose.onNodeWithTag("send").assertIsNotEnabled()
+        shot("order")
+    }
+
+    @Test
+    fun menu_adds_items_and_send_goes_to_kitchen() {
+        val state = loggedIn()
+        compose.onNodeWithText("Masa 1").performClick()
+        compose.onNodeWithText("Menyu").performClick()
+        settle { state.screen is WaiterScreen.Menu }
+        compose.onNodeWithTag("add_11").performClick()
+        compose.onNodeWithTag("add_11").performClick()
+        compose.onNodeWithTag("add_12").performClick()
+        compose.onNodeWithText("Səbət · 3").assertIsDisplayed()
+        shot("menu")
+        compose.onNodeWithText("Səbət · 3").performClick()
+        settle { state.screen is WaiterScreen.Order }
+        compose.onNodeWithTag("cart_total").assertTextEquals("22.50 ₼")
+        shot("order_cart")
+
+        sendGate = CompletableDeferred()
+        compose.onNodeWithTag("send").assertIsEnabled().performClick()
+        settle { state.sending }
+        compose.onNodeWithTag("send").assertIsNotEnabled()
+        compose.onNodeWithText("Göndərilir...").assertIsDisplayed()
+        sendGate!!.complete(Unit)
+        settle { state.screen == WaiterScreen.Tables && state.tables.any { it.id == 1L && it.orderId != null } }
+
+        assertEquals(1, sent.size)
+        assertEquals(1L, sent[0]["store_table_id"].long)
+        assertEquals(listOf(11L to 2L, 12L to 1L), sent[0]["cart"].items.map { it["menu_item_id"].long to it["quantity"].long })
+        compose.onNodeWithText("Masa 1: sifariş mətbəxə getdi").assertIsDisplayed()
+        shot("tables_after_send")
+    }
+
+    @Test
+    fun send_offline_keeps_cart_and_shows_error() {
+        val state = loggedIn()
+        compose.onNodeWithText("Masa 1").performClick()
+        compose.onNodeWithText("Menyu").performClick()
+        compose.onNodeWithTag("add_11").performClick()
+        compose.onNodeWithText("Səbət · 1").performClick()
+        offline = true
+        compose.onNodeWithTag("send").performClick()
+        settle { state.error != null && !state.sending }
+        assertTrue(state.screen is WaiterScreen.Order)
+        assertEquals(1, state.cart.lines.size)
+        compose.onNodeWithText(state.error!!).assertIsDisplayed()
+        compose.onNodeWithTag("send").assertIsEnabled()
+        shot("order_offline")
     }
 
     @Test
     fun session_expired_returns_to_pin() {
-        pairedStore()
-        val state = newState()
-        compose.setContent { WaiterApp(state) }
-        enterPin("1234")
-        settle { state.screen is WaiterScreen.Home }
+        val state = loggedIn()
 
         runBlocking { state.guarded { throw SessionExpired() } }
         compose.waitForIdle()
@@ -160,7 +234,48 @@ class WaiterScreensTest {
         shot("pin_session_expired")
     }
 
+    private fun loggedIn(): WaiterState {
+        pairedStore()
+        val state = newState()
+        compose.setContent { WaiterApp(state) }
+        enterPin("1234")
+        settle { state.screen == WaiterScreen.Tables && state.tables.isNotEmpty() }
+        return state
+    }
+
     private fun enterPin(pin: String) {
         pin.forEach { compose.onNodeWithText(it.toString()).performClick() }
+    }
+
+    companion object {
+        val BOOTSTRAP = """
+            {"user":{"id":7,"name":"Aysel","scopes":["ORDERS"],"is_admin":false},
+             "items":[
+               {"id":12,"title":"Dolma","price":"6.50","category_id":1,"enabled":true,"stock":null,"out_ingredients":[]},
+               {"id":11,"title":"Plov","price":"8.00","category_id":1,"enabled":true,"stock":null,"out_ingredients":[]},
+               {"id":15,"title":"Çay","price":"2.50","category_id":2,"enabled":true,"stock":null,"out_ingredients":[]}
+             ],
+             "categories":[{"id":1,"title":"İsti yeməklər"},{"id":2,"title":"İçkilər"}],
+             "tables":[
+               {"id":1,"title":"Masa 1","floor":"Zal","seats":4},
+               {"id":2,"title":"Masa 2","floor":"Zal","seats":4},
+               {"id":3,"title":"Masa 3","floor":"Zal","seats":2},
+               {"id":4,"title":"Kabinet","floor":"Zal","seats":8}
+             ]}
+        """.trimIndent()
+
+        val BOARD = """
+            [{"key":"t3","title":"Masa 3","floor":"Zal","is_table":true,"unpaid_ids":[41,42],"due":"18.50",
+              "orders":[
+                {"id":41,"time":"12:40","waiter":"Aysel","items":[{"id":1,"title":"Plov","qty":2,"total":16,"status":"preparing","status_label":"Hazırlanır","notes":"Acı olmasın"}]},
+                {"id":42,"time":"12:55","waiter":"Aysel","items":[{"id":2,"title":"Çay","variant":"Böyük","qty":1,"total":2.5,"status":"created","status_label":"Gözləyir"}]}
+              ]}]
+        """.trimIndent()
+
+        val BOARD_AFTER_SEND = """
+            [{"key":"t1","title":"Masa 1","floor":"Zal","is_table":true,"unpaid_ids":[43],"due":"22.50",
+              "orders":[{"id":43,"time":"13:05","waiter":"Aysel","items":[]}]},
+             ${BOARD.trim().removePrefix("[").removeSuffix("]")}]
+        """.trimIndent()
     }
 }

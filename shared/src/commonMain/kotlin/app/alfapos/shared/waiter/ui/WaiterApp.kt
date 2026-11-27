@@ -1,19 +1,24 @@
 package app.alfapos.shared.waiter.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -21,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Computer
@@ -28,6 +34,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -48,29 +55,39 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.alfapos.shared.net.ApiError
+import app.alfapos.shared.net.Money
 import app.alfapos.shared.net.Offline
 import app.alfapos.shared.net.SessionExpired
 import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
+import app.alfapos.shared.waiter.OrderDetail
 import app.alfapos.shared.waiter.Staff
+import app.alfapos.shared.waiter.TableCard
 import app.alfapos.shared.waiter.WaiterAuth
+import app.alfapos.shared.waiter.WaiterCart
+import app.alfapos.shared.waiter.WaiterMenu
+import app.alfapos.shared.waiter.WaiterOrders
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
-/** Ofisiant tətbiqinin ekranları: qoşulma kodu, PIN, ana ekran. */
+/** Ofisiant tətbiqinin ekranları: qoşulma kodu, PIN, masalar, masanın hesabı, menyu. */
 sealed interface WaiterScreen {
     data object Pair : WaiterScreen
     data object Pin : WaiterScreen
-    data class Home(val staff: Staff) : WaiterScreen
+    data object Tables : WaiterScreen
+    data class Order(val table: TableCard) : WaiterScreen
+    data class Menu(val table: TableCard) : WaiterScreen
 }
 
 /**
- * Ekranlar arası vəziyyət. Cihaz qoşulubsa `Pin`, yoxsa `Pair` ilə başlayır.
+ * Ekranlar arası vəziyyət. Cihaz qoşulubsa `Pin`, yoxsa `Pair` ilə başlayır; girişdən sonra `Tables`.
  * Şəbəkə sorğuları [guarded] ilə çağırılır: `SessionExpired` istifadəçini PIN ekranına qaytarır,
- * `ApiError` / `Offline` isə [error] kimi ekranda göstərilir.
+ * `ApiError` / `Offline` isə [error] kimi ekranda göstərilir. [busy] sayğacdır: paralel sorğulardan
+ * biri bitəndə digəri hələ gedirsə, `busy` açıq qalır.
  */
 class WaiterState(
     private val auth: WaiterAuth,
@@ -86,14 +103,46 @@ class WaiterState(
         private set
     var serverLabel: String by mutableStateOf(saved?.let(::label).orEmpty())
         private set
-    var busy: Boolean by mutableStateOf(false)
-        private set
+    private var running: Int by mutableStateOf(0)
+    val busy: Boolean get() = running > 0
     var error: String? by mutableStateOf(null)
         private set
 
+    /** Uğurlu əməliyyatın mesajı (Masalar ekranında yaşıl zolaq). */
+    var notice: String? by mutableStateOf(null)
+        private set
+    var staff: Staff? by mutableStateOf(null)
+        private set
+
+    /** Bootstrap-dan menyu, kateqoriyalar və masalar (girişdə bir dəfə). */
+    var menu: WaiterMenu by mutableStateOf(WaiterMenu.EMPTY)
+        private set
+
+    /** Masalar: bootstrap-dakı hamısı, açıq hesabı olanlar lövhədən. İlk lövhə gələnə qədər boşdur. */
+    var tables: List<TableCard> by mutableStateOf(emptyList())
+        private set
+
+    /** Açılan masanın hesabı (boş masada null). */
+    var detail: OrderDetail? by mutableStateOf(null)
+        private set
+
+    /** Mətbəxə göndərmə gedir: düymə bağlıdır. */
+    var sending: Boolean by mutableStateOf(false)
+        private set
+
+    /** Göndərilməmiş səbətlə masadan çıxış soruşulur. */
+    var leaving: Boolean by mutableStateOf(false)
+        private set
+
+    val cart = WaiterCart()
+
+    /** Menyuda seçilmiş kateqoriya və axtarış: səbətə girib-çıxanda itmir. */
+    var menuCategory: Long? by mutableStateOf(null)
+    var menuSearch: String by mutableStateOf("")
+
     /** Sorğunu icra edir; xətanı vəziyyətə çevirir və null qaytarır. Sonrakı ekranlar da bunu işlədir. */
     suspend fun <T> guarded(block: suspend () -> T): T? {
-        busy = true
+        running++
         error = null
         return try {
             block()
@@ -113,7 +162,7 @@ class WaiterState(
             error = "Gözlənilməz xəta: ${e.message ?: e::class.simpleName}"
             null
         } finally {
-            busy = false
+            running--
         }
     }
 
@@ -127,32 +176,143 @@ class WaiterState(
     }
 
     suspend fun login(pin: String) {
-        guarded { screen = WaiterScreen.Home(auth.login(pin)) }
+        guarded {
+            val user = auth.login(pin)
+            // Başqa işçi daxil olur: əvvəlkinin göndərilməmiş səbəti ona keçmir
+            if (staff?.id != user.id) cart.clear()
+            staff = user
+            menu = WaiterMenu.from(auth.bootstrap)
+            tables = emptyList()
+            notice = null
+            screen = WaiterScreen.Tables
+        }
     }
 
     suspend fun logout() {
         guarded { auth.logout() }
         error = null
+        notice = null
+        staff = null
+        tables = emptyList()
+        detail = null
+        cart.clear()
         screen = WaiterScreen.Pin
+    }
+
+    private fun orders(): WaiterOrders = WaiterOrders(auth.api ?: throw SessionExpired())
+
+    /** Lövhəni oxuyur. `quiet` — fon yeniləməsi: xəta ekrana çıxmır (sessiya bitibsə PIN açılır). */
+    suspend fun refreshTables(quiet: Boolean = false) {
+        if (!quiet) {
+            guarded { tables = WaiterOrders.withFreeTables(menu.tables, orders().board()) }
+            return
+        }
+        try {
+            tables = WaiterOrders.withFreeTables(menu.tables, orders().board())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SessionExpired) {
+            screen = WaiterScreen.Pin
+            error = e.message
+        } catch (_: Exception) {
+            // Növbəti yeniləmədə yenə cəhd olunur
+        }
+    }
+
+    fun openTable(table: TableCard) {
+        cart.open(table.id)
+        detail = null
+        notice = null
+        error = null
+        screen = WaiterScreen.Order(table)
+    }
+
+    suspend fun loadOrder(table: TableCard) {
+        val orderId = table.orderId ?: return
+        guarded { orders().order(orderId) }?.let { if ((screen as? WaiterScreen.Order)?.table?.id == table.id) detail = it }
+    }
+
+    fun openMenu() {
+        val table = (screen as? WaiterScreen.Order)?.table ?: return
+        screen = WaiterScreen.Menu(table)
+    }
+
+    fun backToOrder() {
+        val table = (screen as? WaiterScreen.Menu)?.table ?: return
+        screen = WaiterScreen.Order(table)
+    }
+
+    /** Sistemin "geri" düyməsi: menyu → hesab → masalar. Göndərilməmiş səbət varsa əvvəl soruşulur. */
+    fun back(): Boolean = when (screen) {
+        is WaiterScreen.Menu -> { backToOrder(); true }
+        is WaiterScreen.Order -> {
+            if (cart.lines.isNotEmpty()) leaving = true else toTables()
+            true
+        }
+        else -> false
+    }
+
+    fun stayOnOrder() {
+        leaving = false
+    }
+
+    /** "Sil və çıx": göndərilməmiş səbət silinir. */
+    fun discardAndLeave() {
+        leaving = false
+        cart.clear()
+        toTables()
+    }
+
+    private fun toTables() {
+        error = null
+        detail = null
+        screen = WaiterScreen.Tables
+    }
+
+    /** Səbəti mətbəxə göndərir; uğurdan sonra Masalar ekranı. Sorğu gedərkən təkrar basış nəzərə alınmır. */
+    suspend fun send() {
+        val table = (screen as? WaiterScreen.Order)?.table ?: return
+        if (sending) return
+        sending = true
+        val ok = try {
+            guarded {
+                cart.send(orders())
+                notice = "${table.name}: sifariş mətbəxə getdi"
+                detail = null
+                screen = WaiterScreen.Tables
+                true
+            } == true
+        } finally {
+            sending = false
+        }
+        if (ok) refreshTables(quiet = true)
     }
 
     private fun label(connection: Connection) = if (connection.viaHub) "Windows kassa" else "alfapos.app"
 }
 
-private object Palette {
+internal object Palette {
     val Brand50 = Color(0xFFF0F7EE)
+    val Brand100 = Color(0xFFDCEFD6)
     val Brand500 = Color(0xFF4F9A3F)
     val Brand600 = Color(0xFF3D7C30)
     val Brand700 = Color(0xFF326228)
     val Ink = Color(0xFF1F2A1D)
     val Zinc50 = Color(0xFFFAFAFA)
+    val Zinc100 = Color(0xFFF4F4F5)
     val Zinc200 = Color(0xFFE4E4E7)
     val Zinc400 = Color(0xFFA1A1AA)
     val Zinc500 = Color(0xFF71717A)
+    val Zinc700 = Color(0xFF3F3F46)
+    val Red50 = Color(0xFFFEF2F2)
     val Red600 = Color(0xFFDC2626)
     val Pink300 = Color(0xFFFCA5A5)
+    val Amber50 = Color(0xFFFFFBEB)
+    val Amber700 = Color(0xFFB45309)
     val Page = Color(0xFFF6F7F5)
 }
+
+internal fun money(cents: Long): String = Money.format(cents) + " ₼"
 
 @Composable
 fun WaiterApp(state: WaiterState) {
@@ -170,9 +330,81 @@ fun WaiterApp(state: WaiterState) {
         when (val screen = state.screen) {
             WaiterScreen.Pair -> PairScreen(state)
             WaiterScreen.Pin -> PinScreen(state)
-            is WaiterScreen.Home -> HomeScreen(state, screen.staff)
+            WaiterScreen.Tables -> TablesScreen(state)
+            is WaiterScreen.Order -> OrderScreen(state, screen.table)
+            is WaiterScreen.Menu -> MenuScreen(state, screen.table)
         }
     }
+}
+
+/** Telefon başlığı (kassanın PhoneHeader-i): geri, ad, alt sətir, sağda düymələr. */
+@Composable
+internal fun PhoneHeader(title: String, subtitle: String? = null, onBack: (() -> Unit)? = null, actions: @Composable RowScope.() -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).background(Color.White).padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (onBack != null) PhoneIcon(Icons.AutoMirrored.Filled.ArrowBack, "Geri", onClick = onBack) else Box(Modifier.width(12.dp))
+        Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+            Text(title, fontSize = 19.sp, fontWeight = FontWeight.Black, maxLines = 1, overflow = TextOverflow.Ellipsis, color = Palette.Ink)
+            if (subtitle != null) Text(subtitle, fontSize = 13.sp, color = Palette.Zinc500, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        actions()
+    }
+}
+
+@Composable
+internal fun PhoneIcon(icon: ImageVector, label: String, tint: Color = Palette.Zinc700, onClick: () -> Unit) {
+    Box(
+        Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = label, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Icon(icon, label, tint = tint) }
+}
+
+@Composable
+internal fun PrimaryButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, onClick: () -> Unit) {
+    Button(
+        onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 56.dp), shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Palette.Brand500), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+    ) {
+        if (icon != null) Icon(icon, null, modifier = Modifier.padding(end = 8.dp))
+        Text(text, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+internal fun SecondaryButton(text: String, modifier: Modifier = Modifier, icon: ImageVector? = null, enabled: Boolean = true, danger: Boolean = false, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick, enabled = enabled, modifier = modifier.heightIn(min = 56.dp), shape = RoundedCornerShape(12.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (danger) Palette.Red600.copy(alpha = 0.4f) else Palette.Zinc200),
+        colors = ButtonDefaults.outlinedButtonColors(containerColor = Color.White, contentColor = if (danger) Palette.Red600 else Palette.Ink),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        if (icon != null) Icon(icon, null, tint = if (danger) Palette.Red600 else Palette.Brand600, modifier = Modifier.padding(end = 6.dp))
+        Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+internal fun Chip(text: String, active: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(12.dp)).background(if (active) Palette.Brand500 else Color.White)
+            .border(1.dp, if (active) Palette.Brand500 else Palette.Zinc200, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick).padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = if (active) Color.White else Palette.Zinc700, maxLines = 1)
+    }
+}
+
+/** Ekranın yuxarısındakı mesaj: xəta qırmızı, uğur yaşıl. */
+@Composable
+internal fun Banner(text: String, error: Boolean, tag: String = if (error) "error" else "notice") {
+    Text(
+        text, color = if (error) Palette.Red600 else Palette.Brand700, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp))
+            .background(if (error) Palette.Red50 else Palette.Brand50).padding(12.dp).testTag(tag),
+    )
 }
 
 /** İlk açılış: telefon 6 rəqəmli kodla alfapos.app-a və ya Windows kassaya (şəbəkədə) qoşulur. */
@@ -325,26 +557,3 @@ fun PinScreen(state: WaiterState) {
     }
 }
 
-/** Boş ana ekran: növbəti tapşırıqlarda masalar və sifarişlər buraya gəlir. */
-@Composable
-fun HomeScreen(state: WaiterState, staff: Staff) {
-    val scope = rememberCoroutineScope()
-    Box(Modifier.fillMaxSize().background(Palette.Page).systemBarsPadding()) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 24.dp)) {
-            Text(state.shop.ifBlank { "AlfaPOS" }, fontSize = 14.sp, color = Palette.Zinc500)
-            Text("Salam, ${staff.name}", fontSize = 28.sp, fontWeight = FontWeight.Black, color = Palette.Brand700)
-            Spacer(Modifier.weight(1f))
-            Text(
-                "Masalar və sifarişlər tezliklə burada olacaq.", color = Palette.Zinc500, fontSize = 16.sp,
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.weight(1f))
-            Button(
-                onClick = { scope.launch { state.logout() } },
-                modifier = Modifier.fillMaxWidth().height(52.dp),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Palette.Ink),
-            ) { Text("Çıxış", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-        }
-    }
-}

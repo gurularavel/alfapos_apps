@@ -2,6 +2,7 @@ package app.alfapos.shared.waiter
 
 import app.alfapos.shared.net.ApiClient
 import app.alfapos.shared.net.ApiError
+import app.alfapos.shared.net.J
 import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
 import kotlinx.coroutines.CancellationException
@@ -20,6 +21,13 @@ class WaiterAuth(
 ) {
     private var session: ApiClient? = null
 
+    /** Daxil olmuş işçinin klienti (sifariş sorğuları üçün); çıxışdan sonra null. */
+    val api: ApiClient? get() = session
+
+    /** Son girişdəki `native/bootstrap` cavabı: menyu, kateqoriyalar, masalar. */
+    var bootstrap: J = J.EMPTY
+        private set
+
     suspend fun pair(server: String, code: String, deviceName: String): Connection {
         val address = normalizeServer(server) ?: throw ApiError(422, "Serverin ünvanını yazın (məs. 192.168.1.10).")
         val result = client(address).post(
@@ -37,12 +45,14 @@ class WaiterAuth(
         val api = client(connection.server)
         session = api
         api.post("native/login", mapOf("key" to connection.deviceKey, "pin" to pin, "app_version" to appVersion))
-        val user = api.get("native/bootstrap")["user"]
+        val data = api.get("native/bootstrap")
+        val user = data["user"]
         val scopes = user["scopes"].items.mapNotNull { it.str }.toSet()
         if (!user["is_admin"].bool && "ORDERS" !in scopes && "POS" !in scopes) {
             closeSession(api)
             throw ApiError(403, "Bu tətbiq ofisiantlar üçündür: sifariş icazəniz yoxdur.")
         }
+        bootstrap = data
         return Staff(user["id"].long, user["name"].str.orEmpty(), scopes)
     }
 
@@ -61,6 +71,7 @@ class WaiterAuth(
         }
         api.clearSession()
         if (session === api) session = null
+        bootstrap = J.EMPTY
     }
 
     companion object {
