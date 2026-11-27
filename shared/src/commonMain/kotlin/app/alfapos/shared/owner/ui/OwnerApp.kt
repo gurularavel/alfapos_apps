@@ -155,6 +155,12 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
         tab = next
     }
 
+    /** Tətbiq yenidən önə gələndə: hazır dövrlər ("Bu gün" ...) bu günə görə yenilənir. */
+    fun resume() {
+        reports.period.refresh()
+        returns.period.refresh()
+    }
+
     /** "Geri": açıq hesabat / faktura bağlanır; bağlanacaq şey yoxdursa false. */
     fun back(): Boolean {
         if (screen != OwnerScreen.Main) return false

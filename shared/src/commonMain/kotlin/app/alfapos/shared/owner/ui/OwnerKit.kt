@@ -51,13 +51,21 @@ class PeriodModel(private val today: () -> String = { Dates.today() }) {
     var to: String by mutableStateOf(from)
         private set
 
+    /** Çipə toxunanda (seçilmişə də) hazır aralıq bu günə görə yenidən hesablanır. */
     fun choose(next: Period) {
         period = next
-        if (next != Period.Custom) {
-            val (f, t) = next.range(today())
-            from = f
-            to = t
-        }
+        refresh()
+    }
+
+    /**
+     * Ekran / tətbiq yenidən açılanda: gecə yarısı keçibsə "Bu gün" köhnə günü göstərməsin.
+     * Öz seçdiyi tarix ("Tarix seç") dəyişmir. Aralıq eynidirsə state toxunulmur (yenidən yükləmə olmur).
+     */
+    fun refresh() {
+        if (period == Period.Custom) return
+        val (f, t) = period.range(today())
+        if (from != f) from = f
+        if (to != t) to = t
     }
 
     /** Başlanğıcı bir gün sürüşdürür; son gündən sonraya keçərsə son gün də gəlir. */

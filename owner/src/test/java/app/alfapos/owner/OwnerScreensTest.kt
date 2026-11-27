@@ -60,7 +60,9 @@ class OwnerScreensTest {
             "/dashboard" -> if (expired) respond("{}", HttpStatusCode.Unauthorized, json) else respond(DASHBOARD, HttpStatusCode.OK, json)
             "/dashboard/reports" -> respond(REPORTS, HttpStatusCode.OK, json)
             "/dashboard/reports/sales-by-day" -> respond(WIDE_REPORT, HttpStatusCode.OK, json)
-            "/dashboard/inventory" -> respond(if (request.url.parameters["page"] == "2") INVENTORY_2 else INVENTORY_1, HttpStatusCode.OK, json)
+            "/dashboard/inventory" -> respond(
+                inventory(request.url.parameters["status"], request.url.parameters["page"], request.url.parameters["q"]), HttpStatusCode.OK, json,
+            )
             "/dashboard/returns" -> respond(RETURNS, HttpStatusCode.OK, json)
             "/dashboard/invoices" -> respond(INVOICES, HttpStatusCode.OK, json)
             "/dashboard/invoices/7/receipt" -> respond(RECEIPT, HttpStatusCode.OK, json)
@@ -164,6 +166,9 @@ class OwnerScreensTest {
         compose.onNodeWithText("Günlər üzrə satış").assertIsDisplayed()
         compose.onNodeWithText("Az qalan stok").assertIsDisplayed()
         shot("reports")
+        compose.onNodeWithTag("reports_search").performTextInput("gün")
+        compose.waitForIdle()
+        compose.onAllNodesWithText("Satış xülasəsi").assertCountEquals(0)
 
         compose.onNodeWithText("Günlər üzrə satış").performClick()
         settle { state.reports.table != null }
@@ -189,6 +194,9 @@ class OwnerScreensTest {
         compose.waitForIdle()
         assertEquals(null, state.reports.open)
         compose.onNodeWithText("Günlər üzrə satış").assertIsDisplayed()
+        // Axtarış hesabatdan qayıdanda yerində qalır
+        assertEquals("gün", state.reports.search)
+        compose.onAllNodesWithText("Satış xülasəsi").assertCountEquals(0)
     }
 
     @Test
@@ -198,11 +206,20 @@ class OwnerScreensTest {
         settle { state.stock.rows != null }
         compose.onNodeWithText("Un").assertIsDisplayed()
         compose.onAllNodesWithTag("stock_low").assertCountEquals(3)
+        // Kartlar serverin stats-ından
+        compose.onNodeWithText("5 məhsul · 2 az qalıb · 1 bitib").assertIsDisplayed()
         shot("stock")
-        compose.onNodeWithTag("stock_search").performTextInput("qəh")
-        compose.waitForIdle()
+        // Qalanı səhifə-səhifə
+        compose.onNodeWithTag("stock_more").performScrollTo().performClick()
+        settle { state.stock.list?.hasMore == false && !state.busy }
+        compose.onNodeWithText("Şəkər").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("Yağ").assertCountEquals(1)
+        // Axtarış serverə gedir
+        compose.onNodeWithTag("stock_search").performScrollTo().performTextInput("qəh")
+        settle { state.stock.query == "qəh" && !state.busy }
         compose.onNodeWithText("Qəhvə").assertIsDisplayed()
         compose.onAllNodesWithText("Un").assertCountEquals(0)
+        assertTrue(requests.contains("GET /dashboard/inventory"))
         shot("stock_search")
     }
 
@@ -236,6 +253,9 @@ class OwnerScreensTest {
         // Çap, qaytarma, ləğv düymələri yoxdur
         compose.onAllNodesWithText("Çap").assertCountEquals(0)
         compose.onAllNodesWithText("Qaytar").assertCountEquals(0)
+        // Yükləmə alınmasa yenidən cəhd: başlıqda yeniləmə
+        compose.onNodeWithTag("invoice_refresh").performClick()
+        settle { requests.count { it == "GET /dashboard/invoices/7/receipt" } == 2 && !state.busy }
         shot("invoice_detail")
         assertTrue(state.back())
         compose.waitForIdle()
@@ -314,22 +334,29 @@ class OwnerScreensTest {
               "branches":[{"id":1,"name":"Mərkəz"},{"id":2,"name":"Gənclik"}],"terminals":[]}}
         """.trimIndent()
 
-        val INVENTORY_1 = """
-            {"view":"inventory.index","data":{"units":{"pc":"ədəd","g":"q","kg":"kq","ml":"ml","l":"l"},
-              "items":{"current_page":1,"last_page":2,"total":5,"data":[
-                {"id":1,"title":"Qəhvə","unit":"kg","quantity":"10.0000","min_quantity":"2.0000","cost_price":"30.0000","supplier":null},
-                {"id":2,"title":"Un","unit":"kg","quantity":"2.5000","min_quantity":"5.0000","cost_price":"6.0000","supplier":{"id":4,"name":"Aqro MMC","phone":"+994501112233"}},
-                {"id":3,"title":"Süd","unit":"l","quantity":"0.0000","min_quantity":"3.0000","cost_price":null,"supplier":null}
-              ]}}}
-        """.trimIndent()
+        private const val COFFEE = """{"id":1,"title":"Qəhvə","unit":"kg","quantity":"10.0000","min_quantity":"2.0000","cost_price":"30.0000","supplier":null}"""
+        private const val FLOUR = """{"id":2,"title":"Un","unit":"kg","quantity":"2.5000","min_quantity":"5.0000","cost_price":"6.0000","supplier":{"id":4,"name":"Aqro MMC","phone":"+994501112233"}}"""
+        private const val MILK = """{"id":3,"title":"Süd","unit":"l","quantity":"0.0000","min_quantity":"3.0000","cost_price":null,"supplier":null}"""
+        private const val SUGAR = """{"id":4,"title":"Şəkər","unit":"kg","quantity":"8.0000","min_quantity":"1.0000","cost_price":"2.0000","supplier":null}"""
+        private const val OIL = """{"id":5,"title":"Yağ","unit":"l","quantity":"1.0000","min_quantity":"1.0000","cost_price":"4.0000","supplier":null}"""
 
-        val INVENTORY_2 = """
-            {"view":"inventory.index","data":{"units":{"pc":"ədəd","g":"q","kg":"kq","ml":"ml","l":"l"},
-              "items":{"current_page":2,"last_page":2,"total":5,"data":[
-                {"id":4,"title":"Şəkər","unit":"kg","quantity":"8.0000","min_quantity":"1.0000","cost_price":"2.0000","supplier":null},
-                {"id":5,"title":"Yağ","unit":"l","quantity":"1.0000","min_quantity":"1.0000","cost_price":"4.0000","supplier":null}
-              ]}}}
-        """.trimIndent()
+        /**
+         * inventory/index: `status=out` → Süd, `status=low` → Un, Yağ; ümumi siyahı 2 səhifə (Qəhvə, Un, Süd / Şəkər, Yağ).
+         * `stats` hər cavabda bütün anbar üzrədir. [query] verilibsə yalnız adında olanlar.
+         */
+        fun inventory(status: String?, page: String?, query: String? = null): String {
+            val number = page?.toIntOrNull() ?: 1
+            val (items, last) = when (status) {
+                "out" -> listOf(MILK) to 1
+                "low" -> listOf(FLOUR, OIL) to 1
+                else -> (if (number == 2) listOf(SUGAR, OIL) else listOf(COFFEE, FLOUR, MILK)) to 2
+            }
+            val q = query?.lowercase()
+            val shown = if (q.isNullOrBlank()) items else items.filter { Regex("\"title\":\"([^\"]*)\"").find(it)!!.groupValues[1].lowercase().contains(q) }
+            return """{"view":"inventory.index","data":{"units":{"pc":"ədəd","g":"q","kg":"kq","ml":"ml","l":"l"},""" +
+                """"stats":{"all":5,"in":2,"low":2,"out":1,"value":335,"unpriced":1},""" +
+                """"items":{"current_page":$number,"last_page":${if (q.isNullOrBlank()) last else 1},"total":5,"data":[${shown.joinToString(",")}]}}}"""
+        }
 
         val RETURNS = """
             {"view":"returns.index","data":{"from":"2026-11-26T20:00:00.000000Z","to":"2026-11-27T19:59:59.999999Z",

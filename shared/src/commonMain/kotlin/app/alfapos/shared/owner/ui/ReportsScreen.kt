@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,6 +66,10 @@ class ReportsModel(private val owner: OwnerState) {
         private set
     val period = PeriodModel()
 
+    /** Siyahıdakı axtarış və sürüşmə yeri: hesabatdan qayıdanda yerində qalır. */
+    var search: String by mutableStateOf("")
+    val listState = LazyListState()
+
     suspend fun load() {
         owner.guarded { owner.data.reports() }?.let { links = it }
     }
@@ -98,6 +103,7 @@ class ReportsModel(private val owner: OwnerState) {
         open = null
         table = null
         branchId = null
+        search = ""
         period.reset()
     }
 }
@@ -112,7 +118,6 @@ fun ReportsScreen(state: OwnerState) {
 private fun ReportList(state: OwnerState) {
     val model = state.reports
     val scope = rememberCoroutineScope()
-    var search by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { if (model.links == null) model.load() }
     Column(Modifier.fillMaxSize()) {
         val links = model.links
@@ -124,12 +129,12 @@ private fun ReportList(state: OwnerState) {
             Pending(state.busy)
             return@Column
         }
-        val q = search.trim().lowercase()
+        val q = model.search.trim().lowercase()
         val shown = links.filter { q.isEmpty() || (it.title + " " + it.description).lowercase().contains(q) }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = model.listState, contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 OutlinedTextField(
-                    search, { search = it.take(60) }, Modifier.fillMaxWidth().testTag("reports_search"),
+                    model.search, { model.search = it.take(60) }, Modifier.fillMaxWidth().testTag("reports_search"),
                     placeholder = { Text("Hesabat axtar") }, singleLine = true, shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = Palette.Brand500, unfocusedBorderColor = Palette.Zinc200,
@@ -165,6 +170,8 @@ private fun ReportScreen(state: OwnerState) {
     val link = model.open ?: return
     val period = model.period
     val scope = rememberCoroutineScope()
+    // Hesabat açılanda "Bu gün" kimi hazır aralıq bu günə görə yenilənir (gecə yarısından sonra köhnəlməsin)
+    LaunchedEffect(Unit) { period.refresh() }
     LaunchedEffect(link.slug, period.from, period.to, model.branchId) { model.loadTable() }
     Column(Modifier.fillMaxSize()) {
         PhoneHeader(link.title, link.group, onBack = { model.close() }) {

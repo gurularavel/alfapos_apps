@@ -29,4 +29,10 @@ class MainActivity : ComponentActivity() {
             OwnerApp(state)
         }
     }
+
+    override fun onResume() {
+        super.onResume()
+        // Gecə yarısından sonra açılanda "Bu gün" dünənə qalmasın
+        state.resume()
+    }
 }

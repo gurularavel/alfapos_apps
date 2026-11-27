@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -39,55 +40,92 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.alfapos.shared.owner.StockList
 import app.alfapos.shared.owner.StockRow
 import app.alfapos.shared.ui.Banner
 import app.alfapos.shared.ui.Palette
 import app.alfapos.shared.ui.PhoneHeader
 import app.alfapos.shared.ui.PhoneIcon
+import app.alfapos.shared.ui.SecondaryButton
 import app.alfapos.shared.ui.money
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** Anbar bölməsi: bütün stok məhsulları, az qalanlar yuxarıda; axtarış telefonda süzür. */
+/**
+ * Anbar bölməsi: əvvəl bitən və az qalanlar, sonra ümumi siyahı səhifə-səhifə ("Daha çox").
+ * Axtarış serverə gedir (`q`), yazmağı dayandıranda; kartlar serverin `stats`-ıdır.
+ */
 class StockModel(private val owner: OwnerState) {
-    var rows: List<StockRow>? by mutableStateOf(null)
+    var list: StockList? by mutableStateOf(null)
         private set
+
+    /** Axtarış sahəsindəki mətn. */
     var search: String by mutableStateOf("")
 
+    /** Son yüklənən siyahının axtarışı. */
+    var query: String by mutableStateOf("")
+        private set
+
+    /** Göstərilən məhsullar (az qalanlar yuxarıda); yüklənməyibsə null. */
+    val rows: List<StockRow>? get() = list?.items
+
+    val listState = LazyListState()
+
     suspend fun load() {
-        owner.guarded { owner.data.stock() }?.let { rows = it }
+        val q = search.trim()
+        val result = owner.guarded { owner.data.stock(q) } ?: return
+        list = result
+        query = q
+    }
+
+    suspend fun more() {
+        val current = list ?: return
+        val next = owner.guarded { owner.data.stockMore(current, query) } ?: return
+        if (list === current) list = next
     }
 
     fun reset() {
-        rows = null
+        list = null
         search = ""
+        query = ""
     }
 }
 
-/** Anbar (kassanın InventoryPage-i, yalnız baxış): az qalan / bitən məhsullar qırmızı nişanla yuxarıda. */
+/** Anbar (kassanın InventoryPage-i, yalnız baxış): bitən / az qalan məhsullar qırmızı nişanla yuxarıda. */
 @Composable
 fun StockScreen(state: OwnerState) {
     val model = state.stock
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) { if (model.rows == null) model.load() }
+    LaunchedEffect(model.search) {
+        when {
+            model.list == null -> model.load()
+            model.search.trim() != model.query -> {
+                delay(400)
+                model.load()
+            }
+        }
+    }
     Column(Modifier.fillMaxSize()) {
-        val rows = model.rows
-        val low = rows?.count { it.low } ?: 0
-        PhoneHeader("Anbar", rows?.let { "${it.size} məhsul · $low az qalıb" }) {
+        val list = model.list
+        val stats = list?.stats
+        PhoneHeader("Anbar", stats?.let { "${it.all} məhsul · ${it.low} az qalıb · ${it.out} bitib" }) {
             PhoneIcon(Icons.Filled.Refresh, "Yenilə") { if (!state.busy) scope.launch { model.load() } }
         }
         state.error?.let { Banner(it, error = true, onDismiss = state::dismissError) }
-        if (rows == null) {
+        if (list == null || stats == null) {
             Pending(state.busy)
             return@Column
         }
-        val q = model.search.trim().lowercase()
-        val shown = if (q.isEmpty()) rows else rows.filter { it.title.lowercase().contains(q) }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val rows = list.items
+        LazyColumn(Modifier.fillMaxSize(), state = model.listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Stat(low.toString(), "az qalıb", Modifier.weight(1f), if (low > 0) Palette.Red600 else Palette.Ink)
-                    Stat(rows.count { it.out }.toString(), "bitib", Modifier.weight(1f))
-                    Stat(money(rows.sumOf { it.valueCents ?: 0L }), "anbarın dəyəri", Modifier.weight(1.4f))
+                    Stat(stats.low.toString(), "az qalıb", Modifier.weight(1f), if (stats.low > 0) Palette.Amber700 else Palette.Ink)
+                    Stat(stats.out.toString(), "bitib", Modifier.weight(1f), if (stats.out > 0) Palette.Red600 else Palette.Ink)
+                    Stat(
+                        money(stats.valueCents), if (stats.unpriced > 0) "dəyər · ${stats.unpriced} qiymətsiz" else "anbarın dəyəri",
+                        Modifier.weight(1.4f),
+                    )
                 }
             }
             item {
@@ -101,8 +139,15 @@ fun StockScreen(state: OwnerState) {
                     ),
                 )
             }
-            items(shown, key = { it.id }) { StockItem(it) }
-            if (shown.isEmpty()) item { Empty(if (rows.isEmpty()) "Stok məhsulu yoxdur." else "Məhsul tapılmadı.") }
+            items(rows, key = { it.id }) { StockItem(it) }
+            if (rows.isEmpty()) item { Empty(if (model.query.isEmpty()) "Stok məhsulu yoxdur." else "Məhsul tapılmadı.") }
+            if (list.hasMore) {
+                item {
+                    SecondaryButton(
+                        if (state.busy) "Yüklənir..." else "Daha çox", Modifier.fillMaxWidth().testTag("stock_more"), enabled = !state.busy,
+                    ) { scope.launch { model.more() } }
+                }
+            }
         }
     }
 }

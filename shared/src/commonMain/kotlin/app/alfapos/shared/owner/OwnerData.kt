@@ -44,6 +44,19 @@ data class StockRow(
     val low: Boolean,
 )
 
+/** inventory/index `stats`: bütün anbar üzrə (axtarışdan asılı deyil). `low` — az qalıb (bitməyib), `out` — bitib. */
+data class StockStats(val all: Int, val low: Int, val out: Int, val valueCents: Long, val unpriced: Int)
+
+private class StockPage(val items: List<StockRow>, val lastPage: Int, val stats: StockStats)
+
+/**
+ * Telefonda göstərilən anbar: [items] — əvvəl bitən və az qalanlar ([urgent]), sonra ümumi siyahının yüklənmiş
+ * səhifələri ([page] / [lastPage]).
+ */
+data class StockList(val stats: StockStats, val urgent: List<StockRow>, val items: List<StockRow>, val page: Int, val lastPage: Int) {
+    val hasMore: Boolean get() = page < lastPage
+}
+
 data class ReturnStats(val voids: Int, val voidCents: Long, val refunds: Int, val refundCents: Long, val wasteCents: Long, val afterBill: Int)
 
 /** Ləğv / qaytarma sətri (returns/index). */
@@ -160,19 +173,56 @@ class OwnerData(private val api: ApiClient) {
         )
     }
 
-    /** `GET dashboard/inventory?page=N` — bütün səhifələr; az qalanlar (miqdar ≤ minimum) yuxarıda, qalan sıra serverinkidir. */
-    suspend fun stock(): List<StockRow> {
+    /**
+     * Anbar: əvvəl bitənlər (`?status=out`) və az qalanlar (`?status=low`) — bütün səhifələri, sonra ümumi siyahının
+     * 1-ci səhifəsi (təkrarlar çıxılır). Statistika serverin `stats`-ıdır (kassadakı kartlar). [query] — serverin `q` axtarışı.
+     */
+    suspend fun stock(query: String = ""): StockList {
+        val urgent = stockAll("out", query) + stockAll("low", query)
+        val first = stockPage(1, null, query)
+        return StockList(first.stats, urgent, merged(urgent, first.items), 1, first.lastPage)
+    }
+
+    /** Ümumi siyahının növbəti səhifəsi (az qalanlar artıq yuxarıdadır, təkrar düşmür). */
+    suspend fun stockMore(list: StockList, query: String = ""): StockList {
+        if (!list.hasMore) return list
+        val next = stockPage(list.page + 1, null, query)
+        return list.copy(items = merged(list.items, next.items), page = list.page + 1, lastPage = next.lastPage)
+    }
+
+    private fun merged(head: List<StockRow>, tail: List<StockRow>): List<StockRow> {
+        val known = head.mapTo(HashSet()) { it.id }
+        return head + tail.filter { it.id !in known }
+    }
+
+    private suspend fun stockAll(status: String, query: String): List<StockRow> {
         val rows = mutableListOf<StockRow>()
         var page = 1
         while (true) {
-            val d = api.page("dashboard/inventory?page=$page")
-            val units = d["units"]
-            val paginator = d["items"]
-            rows += paginator["data"].items.map { stockRow(it, units) }
-            if (page >= paginator["last_page"].long || page >= MAX_PAGES) break
+            val result = stockPage(page, status, query)
+            rows += result.items
+            if (page >= result.lastPage || page >= MAX_PAGES) break
             page++
         }
-        return rows.filter { it.low } + rows.filterNot { it.low }
+        return rows
+    }
+
+    private suspend fun stockPage(page: Int, status: String?, query: String): StockPage {
+        val q = query.trim()
+        val d = api.page(
+            "dashboard/inventory?page=$page" + (status?.let { "&status=$it" } ?: "") + (if (q.isEmpty()) "" else "&q=" + q.encodeURLQueryComponent()),
+        )
+        val units = d["units"]
+        val paginator = d["items"]
+        val s = d["stats"]
+        return StockPage(
+            items = paginator["data"].items.map { stockRow(it, units) },
+            lastPage = paginator["last_page"].long.toInt().coerceAtLeast(1),
+            stats = StockStats(
+                all = s["all"].long.toInt(), low = s["low"].long.toInt(), out = s["out"].long.toInt(),
+                valueCents = s["value"].cents, unpriced = s["unpriced"].long.toInt(),
+            ),
+        )
     }
 
     private fun stockRow(i: J, units: J): StockRow {
@@ -295,7 +345,7 @@ class OwnerData(private val api: ApiClient) {
     private fun customer(invoice: J): String = if (invoice["customer"].isNull) "Gəlmə müştəri" else invoice["customer"]["name"].str.orEmpty()
 
     companion object {
-        /** Anbar siyahısında ən çox səhifə (30-luq). */
+        /** Bitən / az qalan siyahısında ən çox səhifə (30-luq). */
         private const val MAX_PAGES = 40
 
         /** ItemReturn::REASONS */

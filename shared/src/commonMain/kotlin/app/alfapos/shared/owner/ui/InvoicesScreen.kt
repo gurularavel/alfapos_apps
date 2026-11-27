@@ -3,6 +3,7 @@ package app.alfapos.shared.owner.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,6 +65,9 @@ class InvoicesModel(private val owner: OwnerState) {
         private set
     var detail: InvoiceDetail? by mutableStateOf(null)
         private set
+
+    /** Siyahının sürüşmə yeri: fakturadan qayıdanda yerində qalır. */
+    val listState = LazyListState()
 
     val hasMore: Boolean get() = loaded && page < lastPage
 
@@ -137,7 +142,7 @@ private fun InvoiceList(state: OwnerState) {
             Pending(state.busy)
             return@Column
         }
-        LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), state = model.listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(model.items, key = { it.id }) { InvoiceItem(it) { model.select(it.id) } }
             if (model.items.isEmpty()) item { Empty("Faktura tapılmadı") }
             if (model.hasMore) {
@@ -183,10 +188,15 @@ private fun StatusBadge(paid: Boolean) {
 private fun InvoiceScreen(state: OwnerState) {
     val model = state.invoices
     val id = model.openId ?: return
+    val scope = rememberCoroutineScope()
     LaunchedEffect(id) { if (model.detail == null) model.loadDetail() }
     val d = model.detail
     Column(Modifier.fillMaxSize()) {
-        PhoneHeader(d?.number ?: "Faktura", d?.let { stamp(it.createdAt) }, onBack = { model.closeDetail() })
+        PhoneHeader(d?.number ?: "Faktura", d?.let { stamp(it.createdAt) }, onBack = { model.closeDetail() }) {
+            Box(Modifier.testTag("invoice_refresh")) {
+                PhoneIcon(Icons.Filled.Refresh, "Yenilə") { if (!state.busy) scope.launch { model.loadDetail() } }
+            }
+        }
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Palette.Brand500) else Spacer(Modifier.height(2.dp))
         state.error?.let { Banner(it, error = true, onDismiss = state::dismissError) }
         if (d == null) {

@@ -1,5 +1,6 @@
 package app.alfapos.shared.owner
 
+import app.alfapos.shared.owner.ui.PeriodModel
 import app.alfapos.shared.waiter.Dates
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -25,7 +26,7 @@ class OwnerDataTest {
                 val body = when (request.url.encodedPath) {
                     "/dashboard/reports" -> REPORTS
                     "/dashboard/reports/sales-by-day" -> REPORT
-                    "/dashboard/inventory" -> if (request.url.parameters["page"] == "2") INVENTORY_2 else INVENTORY_1
+                    "/dashboard/inventory" -> inventory(request.url.parameters["status"], request.url.parameters["page"])
                     "/dashboard/returns" -> RETURNS
                     "/dashboard/invoices" -> INVOICES
                     "/dashboard/invoices/7/receipt" -> RECEIPT
@@ -78,22 +79,46 @@ class OwnerDataTest {
 
     @Test
     fun stock_puts_low_items_first() = runTest {
-        val rows = data.stock()
+        val list = data.stock()
 
-        // Bütün səhifələr yüklənir
-        assertEquals(listOf("1", "2"), seen.map { it.url.parameters["page"] })
-        assertEquals(listOf("Un", "Süd", "Yağ", "Qəhvə", "Şəkər"), rows.map { it.title })
-        assertEquals(listOf(true, true, true, false, false), rows.map { it.low })
-        val flour = rows[0]
+        // Bitənlər və az qalanlar süzgəclə, sonra ümumi siyahının yalnız 1-ci səhifəsi
+        assertEquals(listOf("out" to "1", "low" to "1", null to "1"), seen.map { it.url.parameters["status"] to it.url.parameters["page"] })
+        val rows = list.items
+        assertEquals(listOf("Süd", "Un", "Yağ", "Qəhvə"), rows.map { it.title })
+        assertEquals(listOf(true, true, true, false), rows.map { it.low })
+        // Kartlar serverin stats-ından
+        assertEquals(StockStats(all = 5, low = 2, out = 1, valueCents = 33500, unpriced = 1), list.stats)
+        assertTrue(list.hasMore)
+        val flour = rows[1]
         assertEquals("2.5", flour.quantity)
         assertEquals("5", flour.min)
         assertEquals("kq", flour.unit)
         assertEquals("Aqro MMC", flour.supplier)
         assertEquals("+994501112233", flour.supplierPhone)
         assertEquals(1500L, flour.valueCents)
-        assertTrue(rows[1].out)
-        assertFalse(rows[0].out)
-        assertEquals(null, rows[1].valueCents)
+        assertTrue(rows[0].out)
+        assertFalse(rows[1].out)
+        assertEquals(null, rows[0].valueCents)
+    }
+
+    @Test
+    fun stock_pages_the_rest_lazily_without_duplicates() = runTest {
+        val first = data.stock()
+        seen.clear()
+        val more = data.stockMore(first)
+
+        assertEquals(listOf<String?>("2"), seen.map { it.url.parameters["page"] })
+        assertEquals(listOf("Süd", "Un", "Yağ", "Qəhvə", "Şəkər"), more.items.map { it.title })
+        assertFalse(more.hasMore)
+        seen.clear()
+        assertEquals(more, data.stockMore(more))
+        assertTrue(seen.isEmpty())
+    }
+
+    @Test
+    fun stock_search_goes_to_the_server() = runTest {
+        data.stock("qəh və")
+        assertEquals(setOf("qəh və"), seen.map { it.url.parameters["q"] }.toSet())
     }
 
     @Test
@@ -175,8 +200,30 @@ class OwnerDataTest {
         data.invoices(1)
         data.invoice(7)
 
-        assertEquals(7, seen.size)
+        assertEquals(8, seen.size)
         assertEquals(setOf("GET"), seen.map { it.method.value }.toSet())
+    }
+
+    @Test
+    fun period_preset_is_recomputed_after_midnight() {
+        var today = "2026-11-27"
+        val period = PeriodModel { today }
+        period.choose(Period.Week)
+        assertEquals("2026-11-23" to "2026-11-27", period.from to period.to)
+        today = "2026-11-28"
+        period.refresh()
+        assertEquals("2026-11-23" to "2026-11-28", period.from to period.to)
+        period.choose(Period.Today)
+        today = "2026-11-29"
+        // Seçilmiş çipə yenidən toxunmaq da yeniləyir
+        period.choose(Period.Today)
+        assertEquals("2026-11-29" to "2026-11-29", period.from to period.to)
+        // Öz tarixi yerində qalır
+        period.choose(Period.Custom)
+        period.stepFrom(-2)
+        today = "2026-11-30"
+        period.refresh()
+        assertEquals("2026-11-27" to "2026-11-29", period.from to period.to)
     }
 
     @Test
@@ -209,22 +256,29 @@ class OwnerDataTest {
               "branches":[{"id":1,"name":"Mərkəz"},{"id":2,"name":"Gənclik"}],"terminals":[]}}
         """.trimIndent()
 
-        val INVENTORY_1 = """
-            {"view":"inventory.index","data":{"units":{"pc":"ədəd","g":"q","kg":"kq","ml":"ml","l":"l"},
-              "items":{"current_page":1,"last_page":2,"total":5,"data":[
-                {"id":1,"title":"Qəhvə","unit":"kg","quantity":"10.0000","min_quantity":"2.0000","cost_price":"30.0000","supplier":null},
-                {"id":2,"title":"Un","unit":"kg","quantity":"2.5000","min_quantity":"5.0000","cost_price":"6.0000","supplier":{"id":4,"name":"Aqro MMC","phone":"+994501112233"}},
-                {"id":3,"title":"Süd","unit":"l","quantity":"0.0000","min_quantity":"3.0000","cost_price":null,"supplier":null}
-              ]}}}
-        """.trimIndent()
+        private const val COFFEE = """{"id":1,"title":"Qəhvə","unit":"kg","quantity":"10.0000","min_quantity":"2.0000","cost_price":"30.0000","supplier":null}"""
+        private const val FLOUR = """{"id":2,"title":"Un","unit":"kg","quantity":"2.5000","min_quantity":"5.0000","cost_price":"6.0000","supplier":{"id":4,"name":"Aqro MMC","phone":"+994501112233"}}"""
+        private const val MILK = """{"id":3,"title":"Süd","unit":"l","quantity":"0.0000","min_quantity":"3.0000","cost_price":null,"supplier":null}"""
+        private const val SUGAR = """{"id":4,"title":"Şəkər","unit":"kg","quantity":"8.0000","min_quantity":"1.0000","cost_price":"2.0000","supplier":null}"""
+        private const val OIL = """{"id":5,"title":"Yağ","unit":"l","quantity":"1.0000","min_quantity":"1.0000","cost_price":"4.0000","supplier":null}"""
 
-        val INVENTORY_2 = """
-            {"view":"inventory.index","data":{"units":{"pc":"ədəd","g":"q","kg":"kq","ml":"ml","l":"l"},
-              "items":{"current_page":2,"last_page":2,"total":5,"data":[
-                {"id":4,"title":"Şəkər","unit":"kg","quantity":"8.0000","min_quantity":"1.0000","cost_price":"2.0000","supplier":null},
-                {"id":5,"title":"Yağ","unit":"l","quantity":"1.0000","min_quantity":"1.0000","cost_price":"4.0000","supplier":null}
-              ]}}}
-        """.trimIndent()
+        /**
+         * inventory/index: `status=out` → Süd, `status=low` → Un, Yağ; ümumi siyahı 2 səhifə (Qəhvə, Un, Süd / Şəkər, Yağ).
+         * `stats` hər cavabda bütün anbar üzrədir. [query] verilibsə yalnız adında olanlar.
+         */
+        fun inventory(status: String?, page: String?, query: String? = null): String {
+            val number = page?.toIntOrNull() ?: 1
+            val (items, last) = when (status) {
+                "out" -> listOf(MILK) to 1
+                "low" -> listOf(FLOUR, OIL) to 1
+                else -> (if (number == 2) listOf(SUGAR, OIL) else listOf(COFFEE, FLOUR, MILK)) to 2
+            }
+            val q = query?.lowercase()
+            val shown = if (q.isNullOrBlank()) items else items.filter { Regex("\"title\":\"([^\"]*)\"").find(it)!!.groupValues[1].lowercase().contains(q) }
+            return """{"view":"inventory.index","data":{"units":{"pc":"ədəd","g":"q","kg":"kq","ml":"ml","l":"l"},""" +
+                """"stats":{"all":5,"in":2,"low":2,"out":1,"value":335,"unpriced":1},""" +
+                """"items":{"current_page":$number,"last_page":${if (q.isNullOrBlank()) last else 1},"total":5,"data":[${shown.joinToString(",")}]}}}"""
+        }
 
         val RETURNS = """
             {"view":"returns.index","data":{"from":"2026-11-26T20:00:00.000000Z","to":"2026-11-27T19:59:59.999999Z",

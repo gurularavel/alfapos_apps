@@ -82,6 +82,7 @@ fun ReturnsScreen(state: OwnerState) {
     val model = state.returns
     val period = model.period
     val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { period.refresh() }
     LaunchedEffect(period.from, period.to) {
         val loaded = model.list
         if (loaded == null || loaded.from != period.from || loaded.to != period.to) model.load()
