@@ -40,24 +40,45 @@ class Offline(message: String = "Serverə qoşulmaq olmadı.") : Exception(messa
 
 expect fun defaultEngine(): HttpClientEngine
 
-/** Hər klient üçün ayrıca yaddaş cookie qabı (kassadakı CookieJar kimi, ada görə). */
+/**
+ * Hər klient üçün ayrıca yaddaş cookie qabı (kassadakı CookieJar kimi, ada görə) + CSRF tokeni.
+ * Bütün giriş qısa kritik hissədir və Mutex.tryLock ilə (suspend olmadan) qorunur, ona görə
+ * clearSession() adi funksiya ola bilir.
+ */
 private class MemoryCookies : CookiesStorage {
     private val mutex = Mutex()
     private val jar = mutableMapOf<String, Cookie>()
+    private var csrfToken: String? = null
 
-    override suspend fun get(requestUrl: Url): List<Cookie> = mutex.withLock { jar.values.toList() }
+    private inline fun <T> locked(block: () -> T): T {
+        while (!mutex.tryLock()) { /* kritik hissə qısadır */ }
+        try {
+            return block()
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    override suspend fun get(requestUrl: Url): List<Cookie> = locked { jar.values.toList() }
 
     override suspend fun addCookie(requestUrl: Url, cookie: Cookie) {
         if (cookie.name.isBlank()) return
-        mutex.withLock {
+        locked {
             val expired = cookie.maxAge == 0 || (cookie.value.isEmpty() && cookie.expires != null)
             if (expired) jar.remove(cookie.name) else jar[cookie.name] = cookie
         }
     }
 
-    suspend fun clear() = mutex.withLock { jar.clear() }
+    fun clear() = locked {
+        jar.clear()
+        csrfToken = null
+    }
 
-    fun xsrf(): String? = jar["XSRF-TOKEN"]?.value
+    fun xsrf(): String? = locked { jar["XSRF-TOKEN"]?.value }
+
+    var csrf: String?
+        get() = locked { csrfToken }
+        set(value) = locked { csrfToken = value }
 
     override fun close() {}
 }
@@ -69,7 +90,6 @@ private class MemoryCookies : CookiesStorage {
 class ApiClient(baseUrl: String, engine: HttpClientEngine = defaultEngine()) {
     val baseUrl: String = baseUrl.trimEnd('/')
 
-    private var csrf: String? = null
     private val cookies = MemoryCookies()
 
     private val http = HttpClient(engine) {
@@ -92,10 +112,7 @@ class ApiClient(baseUrl: String, engine: HttpClientEngine = defaultEngine()) {
         else -> url
     }
 
-    suspend fun clearSession() {
-        csrf = null
-        cookies.clear()
-    }
+    fun clearSession() = cookies.clear()
 
     suspend fun get(path: String): J = send(HttpMethod.Get, path, null)
 
@@ -127,7 +144,7 @@ class ApiClient(baseUrl: String, engine: HttpClientEngine = defaultEngine()) {
                 header("X-AlfaPOS-Native", "1")
                 network?.let { header("X-AlfaPOS-Net", it) }
                 xsrfToken?.let { header("X-XSRF-TOKEN", it) }
-                csrf?.let { header("X-CSRF-TOKEN", it) }
+                cookies.csrf?.let { header("X-CSRF-TOKEN", it) }
                 val payload = when {
                     body != null -> J.stringify(body)
                     method != HttpMethod.Get -> "{}"
@@ -143,17 +160,19 @@ class ApiClient(baseUrl: String, engine: HttpClientEngine = defaultEngine()) {
         }
 
         val status = response.status.value
+        val ok = response.status.isSuccess()
         val text = try {
             response.bodyAsText()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
+            if (ok) throw Offline("Server cavabı yarımçıq kəsildi.")
             ""
         }
         return when {
             response.status.isSuccess() -> {
                 val json = try { J.parse(text) } catch (e: Exception) { throw ApiError(status, "Serverin cavabı oxunmadı.") }
-                json["csrf"].str?.let { csrf = it }
+                json["csrf"].str?.let { cookies.csrf = it }
                 json
             }
             status in 300..399 -> {

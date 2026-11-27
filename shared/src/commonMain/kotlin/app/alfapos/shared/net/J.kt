@@ -41,7 +41,7 @@ class J(val element: JsonElement?) {
             else -> false
         }
 
-    val double: Double get() = str?.trim()?.toDoubleOrNull() ?: 0.0
+    val double: Double get() = str?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
 
     val long: Long get() = Num.scaled(str, 0)
 
@@ -100,7 +100,7 @@ internal object Num {
         if (t.isEmpty()) return 0
         val m = plain.matchEntire(t)
         if (m == null || (m.groupValues[2].isEmpty() && m.groupValues[3].isEmpty())) {
-            val d = t.toDoubleOrNull() ?: return 0
+            val d = t.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return 0
             var f = 1.0
             repeat(scale) { f *= 10 }
             return (abs(d) * f).roundToLong() * (if (d < 0) -1 else 1)
@@ -125,7 +125,7 @@ object Money {
     /** "12,5" / "12.50" → 1250; yanlışdırsa null. */
     fun parse(text: String): Long? {
         val t = text.trim().replace(',', '.')
-        if (t.toDoubleOrNull() == null) return null
+        if (t.toDoubleOrNull()?.isFinite() != true) return null
         return Num.scaled(t, 2)
     }
 }

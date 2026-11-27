@@ -68,4 +68,24 @@ class ApiClientTest {
         assertEquals(1250L, J.parse("""{"b":12.5}""")["b"].cents)
         assertEquals(1L, J.parse("""{"c":"0.005"}""")["c"].cents)
     }
+
+    @Test
+    fun body_read_failure_on_success_raises_Offline() = runTest {
+        val engine = MockEngine {
+            respond(
+                io.ktor.utils.io.ByteChannel().also { it.cancel(Exception("reset")) },
+                HttpStatusCode.OK, json,
+            )
+        }
+        assertFailsWith<Offline> { ApiClient("https://x.test", engine).get("orders") }
+    }
+
+    @Test
+    fun non_finite_numbers_do_not_throw() {
+        val j = J.parse("""{"a":"NaN","b":"Infinity"}""")
+        assertEquals(0L, j["a"].cents)
+        assertEquals(0L, j["b"].long)
+        assertEquals(0.0, j["b"].double)
+        assertEquals(null, Money.parse("NaN"))
+    }
 }
