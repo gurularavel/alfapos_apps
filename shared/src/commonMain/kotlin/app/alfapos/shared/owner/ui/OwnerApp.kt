@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.alfapos.shared.net.ApiClient
 import app.alfapos.shared.net.ApiError
 import app.alfapos.shared.net.J
 import app.alfapos.shared.net.Offline
@@ -100,6 +101,9 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
     val busy: Boolean get() = running > 0
     var error: String? by mutableStateOf(null)
         private set
+
+    /** Giriş etmiş sessiyanın klienti (yeniləmə yoxlaması restoranı ondan tanıyır). */
+    val api: ApiClient get() = auth.api
 
     /** Kassanın Dashboard səhifəsinin məlumatı (`GET dashboard` → data); yüklənməyibsə null. */
     var today: J? by mutableStateOf(null)

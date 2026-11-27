@@ -66,9 +66,17 @@ android {
     }
 }
 
-// Ekran şəkilləri owner/src/test/screenshots qovluğuna yazılır
+// Ekran şəkilləri owner/src/test/screenshots qovluğundadır: yalnız `-Proborazzi.test.record=true` ilə yenidən yazılır,
+// əks halda testlər onları yoxlayır (dəyişiklik varsa test uğursuz olur).
+val recordScreenshots = providers.gradleProperty("roborazzi.test.record").orNull == "true"
 tasks.withType<Test>().configureEach {
-    systemProperty("roborazzi.test.record", "true")
+    systemProperty("roborazzi.test.record", recordScreenshots.toString())
+    systemProperty("roborazzi.test.verify", (!recordScreenshots).toString())
+}
+
+// Release unit testləri lazım deyil (ui-test-manifest yalnız debug-dadır): `gradle test` debug testlərini işlədir
+androidComponents {
+    beforeVariants(selector().withBuildType("release")) { it.enableUnitTest = false }
 }
 
 dependencies {

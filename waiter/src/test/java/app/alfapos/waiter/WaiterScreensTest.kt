@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import app.alfapos.shared.clockOverride
 import app.alfapos.shared.net.ApiClient
 import app.alfapos.shared.net.J
 import app.alfapos.shared.net.SessionExpired
@@ -38,6 +39,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -51,6 +54,20 @@ import org.robolectric.annotation.GraphicsMode
 class WaiterScreensTest {
     @get:Rule
     val compose = createComposeRule()
+
+    private val zone: java.util.TimeZone = java.util.TimeZone.getDefault()
+
+    @Before
+    fun fixClock() {
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
+        clockOverride = { NOW }
+    }
+
+    @After
+    fun releaseClock() {
+        clockOverride = null
+        java.util.TimeZone.setDefault(zone)
+    }
 
     private val json = headersOf(HttpHeaders.ContentType, "application/json")
     private val store = ConnectionStore(MemoryStore())
@@ -481,10 +498,14 @@ class WaiterScreensTest {
     }
 
     companion object {
+        /** Ekran şəkilləri günə bağlıdır: saat sabitdir (2026-11-27 12:00, UTC). */
+        const val TODAY = "2026-11-27"
+        private val NOW = java.time.Instant.parse("${TODAY}T12:00:00Z").toEpochMilli()
+
         /** Bu günün rezervi (server UTC verir). */
         val RESERVATIONS: String
             get() {
-                val today = java.time.LocalDate.now(java.time.ZoneOffset.UTC)
+                val today = TODAY
                 return """
                     {"view":"reservations.index","data":{
                       "reservations":{"current_page":1,"last_page":1,"data":[

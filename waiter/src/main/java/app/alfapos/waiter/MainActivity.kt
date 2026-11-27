@@ -5,10 +5,14 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.lifecycle.lifecycleScope
 import app.alfapos.shared.net.ApiClient
 import app.alfapos.shared.print.PrinterAddresses
 import app.alfapos.shared.store.ConnectionStore
 import app.alfapos.shared.store.PrefsStore
+import app.alfapos.shared.update.UpdateFlow
+import app.alfapos.shared.update.UpdatePrompt
+import app.alfapos.shared.update.Updater
 import app.alfapos.shared.waiter.WaiterAuth
 import app.alfapos.shared.waiter.ui.WaiterApp
 import app.alfapos.shared.waiter.ui.WaiterScreen
@@ -16,9 +20,10 @@ import app.alfapos.shared.waiter.ui.WaiterState
 
 /** AlfaPOS Ofisiant: telefon dik işləyir; qoşulma, giriş və sifariş vəziyyəti [WaiterState]-dədir. */
 class MainActivity : ComponentActivity() {
+    private val prefs by lazy { PrefsStore(applicationContext, "waiter") }
+    private val store by lazy { ConnectionStore(prefs) }
+
     private val state: WaiterState by lazy {
-        val prefs = PrefsStore(applicationContext, "waiter")
-        val store = ConnectionStore(prefs)
         WaiterState(
             auth = WaiterAuth(store, { server -> ApiClient(server) }, BuildConfig.VERSION_NAME),
             store = store,
@@ -28,12 +33,19 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    /** Yeniləmə həmişə buluddan soruşulur; Windows kassaya qoşulan telefonun bulud açarı yoxdur (yalnız hamıya açıq versiyalar). */
+    private val update by lazy {
+        UpdateFlow(Updater(applicationContext, "waiter", ApiClient(WaiterAuth.CLOUD_URL)), BuildConfig.VERSION_NAME, lifecycleScope)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             // Menyu → hesab → masalar, Printerlər → masalar; Masalar / PIN ekranında "geri" tətbiqi bağlayır
             BackHandler(enabled = state.screen is WaiterScreen.Order || state.screen is WaiterScreen.Menu || state.screen == WaiterScreen.Printers) { state.back() }
             WaiterApp(state)
+            UpdatePrompt(update)
         }
+        update.check(store.load()?.takeUnless { it.viaHub }?.deviceKey)
     }
 }

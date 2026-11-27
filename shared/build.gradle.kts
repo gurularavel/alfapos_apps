@@ -34,6 +34,7 @@ kotlin {
         }
         androidMain.dependencies {
             implementation("io.ktor:ktor-client-okhttp:3.0.3")
+            implementation("androidx.core:core:1.15.0")
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

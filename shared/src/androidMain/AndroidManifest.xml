@@ -1,1 +1,22 @@
-<manifest />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Yeniləmə: tətbiq yeni APK-nı özü yükləyir, quraşdırmanı istifadəçi təsdiqləyir (ofisiant və sahib tətbiqlərinə qarışır) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application>
+        <!-- Yeniləmə sessiyasının nəticəsi (təsdiq pəncərəsi, xəta) -->
+        <receiver
+            android:name="app.alfapos.shared.update.InstallReceiver"
+            android:exported="false" />
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.updates"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/update_paths" />
+        </provider>
+    </application>
+</manifest>
