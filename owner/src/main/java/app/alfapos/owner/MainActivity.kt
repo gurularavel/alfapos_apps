@@ -31,6 +31,11 @@ class MainActivity : ComponentActivity() {
         UpdateFlow(Updater(applicationContext, "owner", state.api), BuildConfig.VERSION_NAME, lifecycleScope)
     }
 
+    override fun onDestroy() {
+        update.close()
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {

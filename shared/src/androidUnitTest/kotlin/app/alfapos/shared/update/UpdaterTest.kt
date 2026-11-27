@@ -39,7 +39,7 @@ class UpdaterTest {
             (request.body as? TextContent)?.let { bodies += J.parse(it.text) }
             respond(reply, HttpStatusCode.OK, json)
         }
-        return Updater(RuntimeEnvironment.getApplication(), app, ApiClient("https://alfapos.app", engine))
+        return Updater(RuntimeEnvironment.getApplication(), app, ApiClient("https://alfapos.app", engine)).apply { allowAnyScheme = true }
     }
 
     private fun sha256(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
@@ -104,6 +104,18 @@ class UpdaterTest {
             assertTrue(e.message.contains("zədəli"))
         }
         assertFalse(updater.isDownloaded(release(file, sha = "0".repeat(64))))
+    }
+
+    @Test
+    fun download_refuses_non_https_urls() {
+        val file = apk("apk-bytes")
+        val updater = updater("waiter").apply { allowAnyScheme = false }
+        try {
+            runBlocking { updater.download(release(file)) }
+            fail("https olmayan ünvan qəbul olunmamalı idi")
+        } catch (e: ApiError) {
+            assertTrue(e.message.contains("https"))
+        }
     }
 
     @Test

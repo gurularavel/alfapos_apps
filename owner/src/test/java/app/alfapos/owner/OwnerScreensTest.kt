@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import app.alfapos.shared.clockOverride
 import app.alfapos.shared.owner.OwnerAuth
 import app.alfapos.shared.owner.ui.OwnerApp
 import app.alfapos.shared.owner.ui.OwnerScreen
@@ -27,6 +28,8 @@ import io.ktor.http.headersOf
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.After
+import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -40,6 +43,21 @@ import org.robolectric.annotation.GraphicsMode
 class OwnerScreensTest {
     @get:Rule
     val compose = createComposeRule()
+
+    private val zone: java.util.TimeZone = java.util.TimeZone.getDefault()
+
+    /** Ekran şəkilləri gün və saata bağlıdır (salamlama, saatlıq qrafik): saat sabitdir, 2026-11-27 12:00 UTC. */
+    @Before
+    fun fixClock() {
+        java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("UTC"))
+        clockOverride = { java.time.Instant.parse("2026-11-27T12:00:00Z").toEpochMilli() }
+    }
+
+    @After
+    fun releaseClock() {
+        clockOverride = null
+        java.util.TimeZone.setDefault(zone)
+    }
 
     private val json = headersOf(HttpHeaders.ContentType, "application/json")
     private val store = MemoryStore()

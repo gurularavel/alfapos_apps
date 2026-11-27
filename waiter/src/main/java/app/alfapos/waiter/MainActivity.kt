@@ -38,6 +38,11 @@ class MainActivity : ComponentActivity() {
         UpdateFlow(Updater(applicationContext, "waiter", ApiClient(WaiterAuth.CLOUD_URL)), BuildConfig.VERSION_NAME, lifecycleScope)
     }
 
+    override fun onDestroy() {
+        update.close()
+        super.onDestroy()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {

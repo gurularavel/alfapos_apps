@@ -30,6 +30,9 @@ data class Release(val version: String, val url: String, val size: Long, val sha
 class Updater(private val context: Context, private val app: String, private val api: ApiClient) {
     private val dir = File(context.cacheDir, "updates")
 
+    /** Yalnız testlər üçün: istehsalda yükləmə ünvanı yalnız https ola bilər. */
+    internal var allowAnyScheme = false
+
     /** Yeni versiya varsa onun məlumatı, yoxdursa null. [key] — buluda qoşulan ofisiant telefonunun açarı. */
     suspend fun check(version: String, key: String?): Release? {
         val response = api.post("api/android/update", mapOf("version" to version, "key" to key, "app" to app))
@@ -59,8 +62,12 @@ class Updater(private val context: Context, private val app: String, private val
         // Köhnə yüklənmiş versiyalar yer tutmasın
         dir.listFiles()?.forEach { it.delete() }
         val partial = File(dir, "download.part")
+        val url = URL(release.url)
+        if (!allowAnyScheme && !url.protocol.equals("https", ignoreCase = true)) {
+            throw ApiError(0, "Yeniləmə ünvanı təhlükəsiz deyil (https deyil), yüklənmədi.")
+        }
         try {
-            val connection = URL(release.url).openConnection()
+            val connection = url.openConnection()
             if (connection is HttpURLConnection) {
                 connection.connectTimeout = 10_000
                 connection.readTimeout = 60_000

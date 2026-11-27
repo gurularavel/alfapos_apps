@@ -38,8 +38,15 @@ class UpdateFlow(private val updater: Updater, private val version: String, priv
 
     private var checking: Job? = null
 
+    private val failureListener: (String) -> Unit = { text -> message = text }
+
     init {
-        Updater.onFailure = { text -> message = text }
+        Updater.onFailure = failureListener
+    }
+
+    /** Activity bağlananda: statik `onFailure` köhnə Activity-ni saxlamasın. */
+    fun close() {
+        if (Updater.onFailure === failureListener) Updater.onFailure = null
     }
 
     /** [key] — buluda qoşulan ofisiant telefonunun açarı (sahibdə və Windows kassaya qoşulanda null). */
