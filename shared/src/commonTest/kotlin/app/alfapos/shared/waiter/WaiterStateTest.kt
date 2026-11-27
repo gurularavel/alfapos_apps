@@ -1,0 +1,162 @@
+package app.alfapos.shared.waiter
+
+import app.alfapos.shared.net.ApiClient
+import app.alfapos.shared.net.J
+import app.alfapos.shared.store.Connection
+import app.alfapos.shared.store.ConnectionStore
+import app.alfapos.shared.store.MemoryStore
+import app.alfapos.shared.waiter.ui.WaiterScreen
+import app.alfapos.shared.waiter.ui.WaiterState
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.content.TextContent
+import io.ktor.http.headersOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.yield
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class WaiterStateTest {
+    private val json = headersOf(HttpHeaders.ContentType, "application/json")
+    private val store = ConnectionStore(MemoryStore())
+    private var board = "[]"
+    private var orderResponse = """{"order":{"id":90,"token_no":1}}"""
+    private val sent = mutableListOf<J>()
+    private var postOffline = false
+
+    private val engine = MockEngine { request ->
+        when (request.url.encodedPath) {
+            "/native/login" -> respond("""{"user":{"id":7,"name":"Aysel"}}""", HttpStatusCode.OK, json)
+            "/native/bootstrap" -> respond(BOOTSTRAP, HttpStatusCode.OK, json)
+            "/dashboard/orders/board" -> respond(board, HttpStatusCode.OK, json)
+            "/dashboard/pos/orders" -> {
+                sent += J.parse((request.body as TextContent).text)
+                if (postOffline) throw Exception("connection reset")
+                respond(orderResponse, HttpStatusCode.OK, json)
+            }
+            else -> respond("{}", HttpStatusCode.OK, json)
+        }
+    }
+
+    private suspend fun loggedIn(): WaiterState {
+        store.save(Connection("https://alfapos.app", "K1", "Dükan", false))
+        val state = WaiterState(WaiterAuth(store, { ApiClient(it, engine) }), store)
+        state.login("1234")
+        state.refreshTables()
+        assertEquals(WaiterScreen.Tables, state.screen)
+        return state
+    }
+
+    private fun WaiterState.table(id: Long): TableCard = tables.first { it.id == id }
+
+    @Test
+    fun busy_stays_on_until_all_guarded_calls_finish() = runTest {
+        val store = ConnectionStore(MemoryStore())
+        val state = WaiterState(WaiterAuth(store, { ApiClient(it, MockEngine { respond("{}") }) }), store)
+        val first = CompletableDeferred<Unit>()
+        val second = CompletableDeferred<Unit>()
+        val a = async { state.guarded { first.await() } }
+        val b = async { state.guarded { second.await() } }
+        yield()
+        assertTrue(state.busy)
+        first.complete(Unit)
+        a.await()
+        assertTrue(state.busy)
+        second.complete(Unit)
+        b.await()
+        assertFalse(state.busy)
+    }
+
+    @Test
+    fun open_table_that_became_busy_finds_the_new_order() = runTest {
+        val state = loggedIn()
+        val stale = state.table(1)
+        assertFalse(stale.busy)
+        state.openTable(stale)
+        // Masa açıq ikən başqa ofisiant (və ya kassa) sifariş verir
+        board = BOARD_T1
+        state.loadOrder(stale)
+
+        val screen = state.screen as WaiterScreen.Order
+        assertEquals(43L, screen.table.orderId)
+        assertTrue(screen.table.hourly)
+        assertNotNull(state.detail)
+        assertEquals(listOf(43L), state.detail!!.orderIds)
+        assertTrue(state.table(1).busy)
+    }
+
+    @Test
+    fun free_table_with_hourly_billing_opens_with_one_guest() = runTest {
+        val state = loggedIn()
+        state.openTable(state.table(1))
+        state.loadOrder(state.table(1))
+        state.cart.add(MenuItem(11, "Plov", 800, 1))
+        state.send()
+
+        assertEquals(true, sent.single()["hourly"].bool)
+        assertEquals(1, sent.single()["guest_count"].long)
+        assertEquals(WaiterScreen.Tables, state.screen)
+    }
+
+    @Test
+    fun busy_table_without_hourly_account_sends_no_hourly() = runTest {
+        board = BOARD_T3
+        val state = loggedIn()
+        state.openTable(state.table(3))
+        state.loadOrder(state.table(3))
+        state.cart.add(MenuItem(11, "Plov", 800, 1))
+        state.send()
+
+        assertEquals(false, sent.single()["hourly"].bool)
+        assertTrue(sent.single()["guest_count"].isNull)
+    }
+
+    @Test
+    fun duplicate_with_newer_lines_stays_on_order_with_message() = runTest {
+        val state = loggedIn()
+        state.openTable(state.table(1))
+        state.cart.add(MenuItem(11, "Plov", 800, 1))
+        // Sorğu serverə çatır, cavab itir
+        postOffline = true
+        state.send()
+        assertNotNull(state.error)
+        // Ofisiant xətadan sonra yeni məhsul əlavə edir, təkrarda server əvvəlkini duplicate:true ilə qaytarır
+        state.cart.add(MenuItem(12, "Dolma", 650, 1))
+        postOffline = false
+        orderResponse = """{"duplicate":true,"order":{"id":90,"token_no":1}}"""
+        state.send()
+
+        assertTrue(state.screen is WaiterScreen.Order)
+        assertEquals(WaiterState.DUPLICATE_MESSAGE, state.error)
+        assertEquals(listOf(12L), state.cart.lines.map { it.menuItemId })
+        assertEquals(sent[0]["client_uuid"].str, sent[1]["client_uuid"].str)
+    }
+
+    companion object {
+        val BOOTSTRAP = """
+            {"user":{"id":7,"name":"Aysel","scopes":["ORDERS"],"is_admin":false},
+             "hourly":{"firstHour":5,"nextHour":3},
+             "items":[{"id":11,"title":"Plov","price":"8.00","category_id":1,"enabled":true,"stock":null,"out_ingredients":[]}],
+             "categories":[{"id":1,"title":"İsti yeməklər"}],
+             "tables":[{"id":1,"title":"Masa 1","floor":"Zal","seats":4},{"id":3,"title":"Masa 3","floor":"Zal","seats":2}]}
+        """.trimIndent()
+
+        val BOARD_T1 = """
+            [{"key":"t1","title":"Masa 1","floor":"Zal","is_table":true,"unpaid_ids":[43],"due":"8.00","hourly":{"guests":1,"minutes":5,"amount":5},
+              "orders":[{"id":43,"time":"13:05","waiter":"Nicat","items":[{"id":5,"title":"Plov","qty":1,"total":8,"status":"created","status_label":"Gözləyir"}]}]}]
+        """.trimIndent()
+
+        val BOARD_T3 = """
+            [{"key":"t3","title":"Masa 3","floor":"Zal","is_table":true,"unpaid_ids":[41],"due":"16.00",
+              "orders":[{"id":41,"time":"12:40","waiter":"Aysel","items":[{"id":1,"title":"Plov","qty":2,"total":16,"status":"created","status_label":"Gözləyir"}]}]}]
+        """.trimIndent()
+    }
+}

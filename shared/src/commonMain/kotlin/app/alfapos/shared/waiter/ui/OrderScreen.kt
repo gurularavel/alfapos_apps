@@ -86,7 +86,8 @@ fun OrderScreen(state: WaiterState, table: TableCard) {
                     )
                 }
             }
-            items(cart.lines) { line ->
+            // Siyahının surəti: göndərişdən sonra səbət dəyişəndə LazyColumn köhnə ölçü ilə oxumasın
+            items(cart.lines.toList()) { line ->
                 CartRow(line, enabled = !state.sending, onMinus = { cart.setQuantity(line, line.quantity - 1) }, onPlus = { cart.setQuantity(line, line.quantity + 1) }) {
                     editing = line
                 }
@@ -149,6 +150,7 @@ private fun CartRow(line: CartLine, enabled: Boolean, onMinus: () -> Unit, onPlu
     ) {
         Column(Modifier.weight(1f)) {
             Text(line.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = Palette.Ink)
+            line.subtitle?.let { Text(it, fontSize = 13.sp, color = Palette.Zinc500, maxLines = 2) }
             if (line.notes.isNotBlank()) Text("* ${line.notes}", fontSize = 13.sp, color = Palette.Amber700)
             Text(money(line.total), fontWeight = FontWeight.ExtraBold, color = Palette.Brand700)
         }

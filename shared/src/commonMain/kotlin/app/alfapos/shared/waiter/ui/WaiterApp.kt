@@ -64,7 +64,9 @@ import app.alfapos.shared.net.Offline
 import app.alfapos.shared.net.SessionExpired
 import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
+import app.alfapos.shared.waiter.MenuItem
 import app.alfapos.shared.waiter.OrderDetail
+import app.alfapos.shared.waiter.Seating
 import app.alfapos.shared.waiter.Staff
 import app.alfapos.shared.waiter.TableCard
 import app.alfapos.shared.waiter.WaiterAuth
@@ -139,6 +141,9 @@ class WaiterState(
     /** Menyuda seçilmiş kateqoriya və axtarış: səbətə girib-çıxanda itmir. */
     var menuCategory: Long? by mutableStateOf(null)
     var menuSearch: String by mutableStateOf("")
+
+    /** Menyuda açıq seçim pəncərəsi (variant, əlavə, yarım porsiya): "geri" əvvəl onu bağlayır. */
+    var picker: MenuItem? by mutableStateOf(null)
 
     /** Sorğunu icra edir; xətanı vəziyyətə çevirir və null qaytarır. Sonrakı ekranlar da bunu işlədir. */
     suspend fun <T> guarded(block: suspend () -> T): T? {
@@ -227,9 +232,20 @@ class WaiterState(
         screen = WaiterScreen.Order(table)
     }
 
+    /**
+     * Masanın hesabını təzə lövhədən oxuyur. Ekrandakı kart köhnə ola bilər (açılanda boş idi, sonra başqası sifariş verdi):
+     * masa lövhədən yenidən tapılır və ekranın kartı da yenilənir (abunə haqqı qərarı da ondan asılıdır).
+     */
     suspend fun loadOrder(table: TableCard) {
-        val orderId = table.orderId ?: return
-        guarded { orders().order(orderId) }?.let { if ((screen as? WaiterScreen.Order)?.table?.id == table.id) detail = it }
+        val board = guarded { orders().fetchBoard() } ?: return
+        tables = WaiterOrders.withFreeTables(menu.tables, board.tables)
+        val fresh = board.tables.firstOrNull { it.id == table.id } ?: table.copy(orderId = null, total = 0, waiter = null, hourly = false)
+        when (val current = screen) {
+            is WaiterScreen.Order -> if (current.table.id == table.id) screen = WaiterScreen.Order(fresh) else return
+            is WaiterScreen.Menu -> if (current.table.id == table.id) screen = WaiterScreen.Menu(fresh) else return
+            else -> return
+        }
+        detail = board.detailForTable(table.id)
     }
 
     fun openMenu() {
@@ -238,13 +254,14 @@ class WaiterState(
     }
 
     fun backToOrder() {
+        picker = null
         val table = (screen as? WaiterScreen.Menu)?.table ?: return
         screen = WaiterScreen.Order(table)
     }
 
     /** Sistemin "geri" düyməsi: menyu → hesab → masalar. Göndərilməmiş səbət varsa əvvəl soruşulur. */
     fun back(): Boolean = when (screen) {
-        is WaiterScreen.Menu -> { backToOrder(); true }
+        is WaiterScreen.Menu -> { if (picker != null) picker = null else backToOrder(); true }
         is WaiterScreen.Order -> {
             if (cart.lines.isNotEmpty()) leaving = true else toTables()
             true
@@ -274,18 +291,26 @@ class WaiterState(
         val table = (screen as? WaiterScreen.Order)?.table ?: return
         if (sending) return
         sending = true
-        val ok = try {
-            guarded {
-                cart.send(orders())
-                notice = "${table.name}: sifariş mətbəxə getdi"
-                detail = null
-                screen = WaiterScreen.Tables
-                true
-            } == true
+        val result = try {
+            guarded { cart.send(orders(), Seating.of(menu.hourlyActive, table)) }
         } finally {
             sending = false
         }
-        if (ok) refreshTables(quiet = true)
+        if (result == null) return
+        if (result.duplicate && cart.lines.isNotEmpty()) {
+            // İlk sorğu çatıbmış: server yalnız o vaxtkı səbəti qəbul edib, sonradan əlavə olunanlar səbətdə qalır
+            loadOrder(table)
+            error = DUPLICATE_MESSAGE
+            return
+        }
+        notice = "${table.name}: sifariş mətbəxə getdi"
+        detail = null
+        screen = WaiterScreen.Tables
+        refreshTables(quiet = true)
+    }
+
+    companion object {
+        const val DUPLICATE_MESSAGE = "Əvvəlki göndəriş artıq qəbul olunub. Yeni məhsulları yenidən göndərin."
     }
 
     private fun label(connection: Connection) = if (connection.viaHub) "Windows kassa" else "alfapos.app"

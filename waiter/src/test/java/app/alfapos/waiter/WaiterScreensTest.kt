@@ -205,6 +205,36 @@ class WaiterScreensTest {
     }
 
     @Test
+    fun menu_picker_adds_variant_and_addons() {
+        val state = loggedIn()
+        compose.onNodeWithText("Masa 1").performClick()
+        compose.onNodeWithText("Menyu").performClick()
+        settle { state.screen is WaiterScreen.Menu }
+        compose.onNodeWithTag("add_20").performClick()
+        settle { state.picker != null }
+        compose.onNodeWithTag("picker").assertIsDisplayed()
+        compose.onNodeWithText("Böyük · 16.00 ₼").performClick()
+        compose.onNodeWithTag("addon_301").performClick()
+        compose.onNodeWithText("Əlavə et · 17.00 ₼").assertIsDisplayed()
+        shot("menu_picker")
+        compose.onNodeWithTag("picker_add").performClick()
+        settle { state.picker == null }
+        compose.onNodeWithText("Səbət · 1").performClick()
+        settle { state.screen is WaiterScreen.Order }
+        compose.onNodeWithText("Böyük, + Sous").assertIsDisplayed()
+        compose.onNodeWithTag("cart_total").assertTextEquals("17.00 ₼")
+        shot("order_cart_options")
+
+        compose.onNodeWithTag("send").performClick()
+        settle { sent.isNotEmpty() && state.screen == WaiterScreen.Tables }
+        val line = sent[0]["cart"][0]
+        assertEquals(20L, line["menu_item_id"].long)
+        assertEquals(202L, line["variant_id"].long)
+        assertEquals(listOf(301L), line["addon_ids"].items.map { it.long })
+        assertEquals(false, line["is_half"].bool)
+    }
+
+    @Test
     fun send_offline_keeps_cart_and_shows_error() {
         val state = loggedIn()
         compose.onNodeWithText("Masa 1").performClick()
@@ -253,7 +283,10 @@ class WaiterScreensTest {
              "items":[
                {"id":12,"title":"Dolma","price":"6.50","category_id":1,"enabled":true,"stock":null,"out_ingredients":[]},
                {"id":11,"title":"Plov","price":"8.00","category_id":1,"enabled":true,"stock":null,"out_ingredients":[]},
-               {"id":15,"title":"Çay","price":"2.50","category_id":2,"enabled":true,"stock":null,"out_ingredients":[]}
+               {"id":15,"title":"Çay","price":"2.50","category_id":2,"enabled":true,"stock":null,"out_ingredients":[]},
+               {"id":20,"title":"Kabab","price":"10.00","half_price":"6.00","category_id":1,"enabled":true,"stock":null,"out_ingredients":[],
+                "variants":[{"id":201,"title":"Adi","price":10},{"id":202,"title":"Böyük","price":16}],
+                "addons":[{"id":301,"title":"Sous","price":1},{"id":302,"title":"Pendir","price":1.5}]}
              ],
              "categories":[{"id":1,"title":"İsti yeməklər"},{"id":2,"title":"İçkilər"}],
              "tables":[

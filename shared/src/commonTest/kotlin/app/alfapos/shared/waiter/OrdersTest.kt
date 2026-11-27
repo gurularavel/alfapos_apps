@@ -4,9 +4,6 @@ import app.alfapos.shared.net.ApiClient
 import app.alfapos.shared.net.ApiError
 import app.alfapos.shared.net.J
 import app.alfapos.shared.net.Offline
-import app.alfapos.shared.store.ConnectionStore
-import app.alfapos.shared.store.MemoryStore
-import app.alfapos.shared.waiter.ui.WaiterState
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
@@ -15,10 +12,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.yield
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -93,7 +87,7 @@ class OrdersTest {
             "Tez olsun",
             "6f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f",
         )
-        assertEquals(77, id)
+        assertEquals(SentOrder(77, duplicate = false), id)
         val sent = request!!
         assertEquals(HttpMethod.Post, sent.method)
         assertEquals("/dashboard/pos/orders", sent.url.encodedPath)
@@ -112,16 +106,110 @@ class OrdersTest {
         assertEquals(0, first["addon_ids"].items.size)
         assertEquals("Acı olmasın", first["notes"].str)
         assertFalse(b["cart"][1].has("notes"))
+        // Abunə yoxdursa açıq false gedir (server `hourly` olmayanda true götürür)
+        assertTrue(b.has("hourly"))
+        assertEquals(false, b["hourly"].bool)
+        assertTrue(b["guest_count"].isNull)
+    }
+
+    @Test
+    fun send_carries_variant_addons_and_half_portion() = runTest {
+        var request: HttpRequestData? = null
+        val orders = WaiterOrders(api { request = it; """{"order":{"id":78}}""" })
+        val cart = WaiterCart()
+        cart.open(3)
+        cart.add(KABAB, variant = KABAB.variants[1], addons = listOf(KABAB.addons[1], KABAB.addons[0]), half = true, quantity = 2, notes = "Az bişmiş")
+        cart.add(MenuItem(11, "Plov", 800, 1))
+        cart.send(orders)
+
+        val line = body(request!!)["cart"][0]
+        assertEquals(20, line["menu_item_id"].long)
+        assertEquals(2, line["quantity"].long)
+        assertEquals(202, line["variant_id"].long)
+        assertEquals(listOf(302L, 301L), line["addon_ids"].items.map { it.long })
+        assertEquals(true, line["is_half"].bool)
+        assertEquals("Az bişmiş", line["notes"].str)
+        // Seçimsiz məhsulda variant_id yoxdur
+        val plain = body(request!!)["cart"][1]
+        assertFalse(plain.has("variant_id"))
+        assertEquals(false, plain["is_half"].bool)
+    }
+
+    @Test
+    fun picker_price_and_merging_follow_the_kassa() {
+        val cart = WaiterCart()
+        cart.open(3)
+        // Böyük 16.00, yarım porsiya 16 × 6/10 = 9.60, üstəgəl sous 1.00 və pendir 1.50
+        cart.add(KABAB, KABAB.variants[1], KABAB.addons, half = true)
+        assertEquals(1210, cart.lines[0].price)
+        assertEquals("Böyük, Yarım porsiya, + Sous, + Pendir", cart.lines[0].subtitle)
+        // Eyni seçim (əlavələrin sırası fərqli) bir sətirdə toplanır, başqa variant ayrı sətirdir
+        cart.add(KABAB, KABAB.variants[1], KABAB.addons.reversed(), half = true)
+        cart.add(KABAB, KABAB.variants[0])
+        assertEquals(listOf(2, 1), cart.lines.map { it.quantity })
+        assertEquals(1000, cart.lines[1].price)
+    }
+
+    @Test
+    fun bootstrap_menu_reads_options_and_hourly_setting() {
+        val menu = WaiterMenu.from(J.parse(BOOTSTRAP_OPTIONS))
+        assertEquals(KABAB, menu.items.single())
+        assertTrue(menu.items.single().needsPicker)
+        assertTrue(menu.hourlyActive)
+        assertFalse(WaiterMenu.from(J.parse(BOOTSTRAP)).hourlyActive)
+    }
+
+    @Test
+    fun board_drops_groups_with_unreadable_table_key() = runTest {
+        val orders = WaiterOrders(api {
+            """[{"key":"tX","title":"?","is_table":true,"unpaid_ids":[60],"due":1,"orders":[]},
+                {"key":"t5","title":"Masa 5","is_table":true,"unpaid_ids":[61],"due":2,"hourly":{"guests":2,"minutes":30,"amount":5},"orders":[]}]"""
+        })
+        val cards = orders.board()
+        assertEquals(listOf(5L), cards.map { it.id })
+        assertTrue(cards[0].hourly)
+    }
+
+    @Test
+    fun seating_follows_the_kassa_hourly_rule() {
+        val free = TableCard(1, "Masa 1", null, null, 0, null)
+        val busy = TableCard(3, "Masa 3", null, 41, 1850, null)
+        val busyHourly = busy.copy(hourly = true)
+        // Boş masa saatla açılır, 1 nəfər
+        assertEquals(Seating(true, 1), Seating.of(true, free))
+        // Dolu masa: hesab saatla açılmayıbsa abunə yoxdur, saatladırsa əlavə sifariş yeni qonaq saymır
+        assertEquals(Seating(false, null), Seating.of(true, busy))
+        assertEquals(Seating(true, null), Seating.of(true, busyHourly))
+        // Tenant-da abunə yoxdursa heç vaxt
+        assertEquals(Seating(false, null), Seating.of(false, free))
+        assertEquals(Seating(false, null), Seating.of(false, busyHourly))
+    }
+
+    @Test
+    fun send_posts_hourly_and_guest_count() = runTest {
+        val bodies = mutableListOf<J>()
+        val orders = WaiterOrders(api { bodies += body(it); """{"order":{"id":79}}""" })
+        val line = listOf(CartLine(11, "Plov", 1, 800, ""))
+        orders.send(1, line, "", "6f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f", Seating(true, 1))
+        orders.send(3, line, "", "7f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f", Seating(true, null))
+        assertEquals(true, bodies[0]["hourly"].bool)
+        assertEquals(1, bodies[0]["guest_count"].long)
+        assertEquals(true, bodies[1]["hourly"].bool)
+        assertTrue(bodies[1]["guest_count"].isNull)
     }
 
     @Test
     fun send_reuses_client_uuid_on_retry() = runTest {
-        var offline = true
+        // Növbə ilə: şəbəkə yoxdur, server 503 verir, sonra uğur
+        var mode = "offline"
         val uuids = mutableListOf<String>()
         val engine = MockEngine { request ->
             uuids += body(request)["client_uuid"].str.orEmpty()
-            if (offline) throw Exception("no route")
-            respond("""{"order":{"id":${70 + uuids.size},"token_no":1}}""", HttpStatusCode.OK, json)
+            when (mode) {
+                "offline" -> throw Exception("no route")
+                "down" -> respond("""{"message":"Server Error"}""", HttpStatusCode.ServiceUnavailable, json)
+                else -> respond("""{"order":{"id":${70 + uuids.size},"token_no":1}}""", HttpStatusCode.OK, json)
+            }
         }
         val orders = WaiterOrders(ApiClient("https://alfapos.app", engine))
         val cart = WaiterCart()
@@ -130,11 +218,16 @@ class OrdersTest {
 
         assertFailsWith<Offline> { cart.send(orders) }
         assertEquals(1, cart.lines.size)
-        offline = false
-        assertEquals(72, cart.send(orders))
+        mode = "down"
+        val error = assertFailsWith<ApiError> { cart.send(orders) }
+        assertEquals(503, error.status)
+        assertEquals(1, cart.lines.size)
+        assertEquals(uuids[0], cart.pendingUuid)
+        mode = "ok"
+        assertEquals(SentOrder(73, duplicate = false), cart.send(orders))
 
-        assertEquals(2, uuids.size)
-        assertEquals(uuids[0], uuids[1])
+        assertEquals(3, uuids.size)
+        assertEquals(1, uuids.toSet().size)
         assertTrue(Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$").matches(uuids[0]))
         assertTrue(cart.lines.isEmpty())
         assertNull(cart.pendingUuid)
@@ -142,7 +235,36 @@ class OrdersTest {
         // Uğurdan sonra yeni səbət yeni uuid ilə gedir
         cart.add(MenuItem(12, "Dolma", 650, 1))
         cart.send(orders)
-        assertNotEquals(uuids[0], uuids[2])
+        assertNotEquals(uuids[0], uuids[3])
+    }
+
+    @Test
+    fun duplicate_after_offline_keeps_lines_added_later() = runTest {
+        // İlk sorğu serverə çatıb, cavab itib (Offline); təkrarda server əvvəlkini duplicate:true ilə qaytarır
+        var offline = true
+        val bodies = mutableListOf<J>()
+        val engine = MockEngine { request ->
+            bodies += body(request)
+            if (offline) throw Exception("connection reset")
+            respond("""{"message":"Bu satış artıq qəbul edilib.","duplicate":true,"order":{"id":70,"token_no":1}}""", HttpStatusCode.OK, json)
+        }
+        val orders = WaiterOrders(ApiClient("https://alfapos.app", engine))
+        val plov = MenuItem(11, "Plov", 800, 1)
+        val cart = WaiterCart()
+        cart.open(3)
+        cart.add(plov)
+
+        assertFailsWith<Offline> { cart.send(orders) }
+        // Ofisiant xətadan sonra səbəti dəyişir: bir plov da, yeni dolma
+        cart.add(plov)
+        cart.add(MenuItem(12, "Dolma", 650, 1))
+        offline = false
+        assertEquals(SentOrder(70, duplicate = true), cart.send(orders))
+
+        assertEquals(bodies[0]["client_uuid"].str, bodies[1]["client_uuid"].str)
+        // Server yalnız ilk səbəti (1 plov) qəbul edib: qalanı səbətdə qalır və yeni uuid ilə gedəcək
+        assertEquals(listOf(11L to 1, 12L to 1), cart.lines.map { it.menuItemId to it.quantity })
+        assertNull(cart.pendingUuid)
     }
 
     @Test
@@ -158,25 +280,22 @@ class OrdersTest {
         assertTrue(cart.lines.isEmpty())
     }
 
-    @Test
-    fun busy_stays_on_until_all_guarded_calls_finish() = runTest {
-        val store = ConnectionStore(MemoryStore())
-        val state = WaiterState(WaiterAuth(store, { ApiClient(it, MockEngine { respond("{}") }) }), store)
-        val first = CompletableDeferred<Unit>()
-        val second = CompletableDeferred<Unit>()
-        val a = async { state.guarded { first.await() } }
-        val b = async { state.guarded { second.await() } }
-        yield()
-        assertTrue(state.busy)
-        first.complete(Unit)
-        a.await()
-        assertTrue(state.busy)
-        second.complete(Unit)
-        b.await()
-        assertFalse(state.busy)
-    }
-
     companion object {
+        val KABAB = MenuItem(
+            20, "Kabab", 1000, 1, halfPrice = 600,
+            variants = listOf(Option(201, "Adi", 1000), Option(202, "Böyük", 1600)),
+            addons = listOf(Option(301, "Sous", 100), Option(302, "Pendir", 150)),
+        )
+
+        val BOOTSTRAP_OPTIONS = """
+            {"user":{"id":7,"name":"Aysel","scopes":["ORDERS"]},
+             "hourly":{"firstHour":5,"nextHour":3},
+             "items":[{"id":20,"title":"Kabab","price":10,"half_price":6,"category_id":1,"enabled":true,"stock":null,"out_ingredients":[],
+               "variants":[{"id":201,"title":"Adi","price":10},{"id":202,"title":"Böyük","price":16}],
+               "addons":[{"id":301,"title":"Sous","price":1},{"id":302,"title":"Pendir","price":1.5}]}],
+             "categories":[],"tables":[]}
+        """.trimIndent()
+
         val BOARD = """
             [
               {"key":"t3","title":"Masa 3","floor":"Zal","is_table":true,"unpaid_ids":[41,42],"orders_total":18.5,"due":"18.50",

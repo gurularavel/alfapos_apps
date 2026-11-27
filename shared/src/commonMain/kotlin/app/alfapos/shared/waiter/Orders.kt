@@ -10,8 +10,31 @@ import app.alfapos.shared.net.J
 import kotlin.uuid.ExperimentalUuidApi
 import kotlin.uuid.Uuid
 
-/** Menyunun məhsulu (bootstrap `items`): qiymət qəpiklə. Variant, əlavə və yarım porsiya seçimi hələ yoxdur. */
-data class MenuItem(val id: Long, val name: String, val price: Long, val categoryId: Long?, val soldOut: Boolean = false)
+/** Məhsulun variantı və ya əlavəsi (bootstrap `variants` / `addons`): qiymət qəpiklə. */
+data class Option(val id: Long, val name: String, val price: Long)
+
+/**
+ * Menyunun məhsulu (bootstrap `items`): qiymət qəpiklə. `halfPrice` yalnız "portions" modulunda gəlir (server özü süzür).
+ * Variantı, əlavəsi və ya yarım porsiyası olan məhsul seçim pəncərəsi ilə əlavə olunur (kassanın ItemPicker-i).
+ */
+data class MenuItem(
+    val id: Long, val name: String, val price: Long, val categoryId: Long?, val soldOut: Boolean = false,
+    val halfPrice: Long? = null, val variants: List<Option> = emptyList(), val addons: List<Option> = emptyList(),
+) {
+    val needsPicker: Boolean get() = variants.isNotEmpty() || addons.isNotEmpty() || halfPrice != null
+
+    /** MenuItem::halfPriceFor: yarım porsiya tam qiymətlə eyni nisbətdə (variantda da). */
+    fun halfPriceFor(full: Long): Long = if (price > 0 && halfPrice != null) ratio(full, halfPrice, price) else 0
+
+    /** Bir ədədin qiyməti: variant (yoxsa əsas qiymət), yarım porsiya, üstəgəl əlavələr. */
+    fun unitPrice(variant: Option?, addons: List<Option>, half: Boolean): Long {
+        val full = variant?.price ?: price
+        return (if (half && halfPrice != null) halfPriceFor(full) else full) + addons.sumOf { it.price }
+    }
+
+    /** value × numerator / denominator, HALF_UP (kassanın BigDecimal hesabı kimi; qiymətlər mənfi olmur). */
+    private fun ratio(value: Long, numerator: Long, denominator: Long): Long = (2 * value * numerator + denominator) / (2 * denominator)
+}
 
 data class MenuCategory(val id: Long, val name: String)
 
@@ -20,11 +43,17 @@ data class DiningTable(val id: Long, val name: String, val zone: String?, val se
 
 /**
  * Daxil olandan sonra `native/bootstrap` cavabından ofisiantın menyusu (kassanın PosData-sı kimi).
- * Gizlədilmiş və çəki ilə satılan məhsullar göstərilmir: telefonda tərəzi yoxdur.
+ * Gizlədilmiş və çəki ilə satılan məhsullar göstərilmir: telefonda tərəzi yoxdur. Biznes lunch (`lunches`) hələ yoxdur.
  */
-class WaiterMenu(val items: List<MenuItem>, val categories: List<MenuCategory>, val tables: List<DiningTable>) {
+class WaiterMenu(
+    val items: List<MenuItem>, val categories: List<MenuCategory>, val tables: List<DiningTable>,
+    /** Zalda abunə haqqı aktivdir (bootstrap `hourly` doludur, PosController: hourlyBillingActive). */
+    val hourlyActive: Boolean = false,
+) {
     companion object {
         val EMPTY = WaiterMenu(emptyList(), emptyList(), emptyList())
+
+        private fun options(list: J) = list.items.map { Option(it["id"].long, it["title"].str.orEmpty(), it["price"].cents) }
 
         fun from(bootstrap: J) = WaiterMenu(
             items = bootstrap["items"].items.filter { it["enabled"].bool && !it["sold_by_weight"].bool }.map {
@@ -32,25 +61,79 @@ class WaiterMenu(val items: List<MenuItem>, val categories: List<MenuCategory>, 
                 MenuItem(
                     it["id"].long, it["title"].str.orEmpty(), it["price"].cents, it["category_id"].longOrNull,
                     soldOut = (!stock.isNull && stock.double <= 0.0) || it["out_ingredients"].items.isNotEmpty(),
+                    halfPrice = it["half_price"].centsOrNull, variants = options(it["variants"]), addons = options(it["addons"]),
                 )
             },
             categories = bootstrap["categories"].items.map { MenuCategory(it["id"].long, it["title"].str.orEmpty()) },
             tables = bootstrap["tables"].items.map {
                 DiningTable(it["id"].long, it["title"].str.orEmpty(), it["floor"].str, maxOf(1, it["seats"].long.toInt()))
             },
+            hourlyActive = !bootstrap["hourly"].isNull,
         )
     }
 }
 
-/** Masalar ekranının kartı: `orderId` — açıq hesabın ilk sifarişi (boş masada null), `total` — ödəniləcək məbləğ. */
-data class TableCard(val id: Long, val name: String, val zone: String?, val orderId: Long?, val total: Long, val waiter: String?) {
+/**
+ * Masalar ekranının kartı: `orderId` — açıq hesabın ilk sifarişi (boş masada null), `total` — ödəniləcək məbləğ,
+ * `hourly` — açıq hesab abunə haqqı ilədir (lövhədə qrupun `hourly`-si doludur).
+ */
+data class TableCard(
+    val id: Long, val name: String, val zone: String?, val orderId: Long?, val total: Long, val waiter: String?,
+    val hourly: Boolean = false,
+) {
     val busy: Boolean get() = orderId != null
 }
 
-/** Səbətin sətri: kassanın CartLine.payload()-u ilə eyni sahələr gedir. */
-data class CartLine(val menuItemId: Long, val name: String, val quantity: Int, val price: Long, val notes: String) {
-    val total: Long get() = price * quantity
+/**
+ * Sifarişin abunə haqqı (kassanın orderBody-si: `hourly`, `guest_count`; Kassa.kt hourlyApplies / loadTableGroup).
+ * Abunə tenant-da aktivdirsə və masa boşdursa (yeni hesab saatla açılır) və ya masanın açıq hesabı artıq saatladırsa gedir.
+ * Boş masada 1 nəfər. Dolu masaya əlavə sifariş yeni qonaq saymır: server əlavədə `guest_count` yoxdursa 0 götürür.
+ */
+data class Seating(val hourly: Boolean, val guestCount: Int?) {
+    companion object {
+        val NONE = Seating(false, null)
+
+        fun of(hourlyActive: Boolean, table: TableCard): Seating {
+            val hourly = hourlyActive && (!table.busy || table.hourly)
+            return Seating(hourly, if (hourly && !table.busy) 1 else null)
+        }
+    }
 }
+
+/**
+ * Səbətin sətri. Serverə kassanın CartLine.payload()-u ilə eyni sahələr gedir: `menu_item_id`, `quantity`, `is_half`,
+ * `addon_ids`, `variant_id`, `notes`. `name` və `price` (bir ədədin qiyməti) yalnız ekran üçündür: qiyməti server hesablayır.
+ */
+data class CartLine(
+    val menuItemId: Long, val name: String, val quantity: Int, val price: Long, val notes: String,
+    val variant: Option? = null, val addons: List<Option> = emptyList(), val half: Boolean = false,
+) {
+    val total: Long get() = price * quantity
+
+    /** Variant, yarım porsiya, əlavələr (kassanın CartLine.subtitle-ı). */
+    val subtitle: String?
+        get() = buildList {
+            variant?.let { add(it.name) }
+            if (half) add("Yarım porsiya")
+            addons.forEach { add("+ ${it.name}") }
+        }.takeIf { it.isNotEmpty() }?.joinToString(", ")
+
+    /** pos.js add açarı: eyni seçim və eyni qeyd bir sətirdə toplanır. */
+    fun sameAs(other: CartLine): Boolean = menuItemId == other.menuItemId && notes == other.notes && variant?.id == other.variant?.id &&
+        half == other.half && addons.map { it.id }.sorted() == other.addons.map { it.id }.sorted()
+
+    fun payload(): Map<String, Any?> = buildMap {
+        put("menu_item_id", menuItemId)
+        put("quantity", quantity)
+        put("is_half", half)
+        put("addon_ids", addons.map { it.id })
+        variant?.let { put("variant_id", it.id) }
+        if (notes.isNotBlank()) put("notes", notes.trim())
+    }
+}
+
+/** Göndərişin nəticəsi: `duplicate` — server bu `client_uuid`-i əvvəl qəbul edib, yeni sifariş yaratmayıb. */
+data class SentOrder(val orderId: Long, val duplicate: Boolean)
 
 /** Masada artıq verilmiş məhsul (orders.board): `detail` — variant və əlavələr, `status` — mətbəx statusunun adı. */
 data class OrderLine(
@@ -64,33 +147,20 @@ data class OrderDetail(
     val since: String?, val waiter: String?,
 )
 
-/**
- * Ofisiantın sifariş sorğuları (kassanın Kassa.kt protokolu): masaların vəziyyəti `dashboard/orders/board`-dan,
- * mətbəxə göndərmə `dashboard/pos/orders` (action=kitchen). Serverdə ayrıca `dashboard/orders/{id}` yoxdur:
- * kassa da masanın hesabını lövhədəki qrupdan götürür, ona görə [order] lövhəni oxuyur.
- */
-class WaiterOrders(private val api: ApiClient) {
-    /** Açıq hesabı olan masalar. Masasız (özü aparır, çatdırılma) sifarişlər buraya düşmür. */
-    suspend fun board(): List<TableCard> = api.get("dashboard/orders/board").items
-        .filter { it["is_table"].bool && it["unpaid_ids"].items.isNotEmpty() }
-        .map { group ->
-            TableCard(
-                id = group["key"].str.orEmpty().removePrefix("t").toLongOrNull() ?: 0,
-                name = group["title"].str.orEmpty(),
-                zone = group["floor"].str,
-                orderId = group["unpaid_ids"][0].long,
-                total = group["due"].cents,
-                waiter = group["orders"].items.firstNotNullOfOrNull { it["waiter"].str },
-            )
-        }
+/** Bir oxunuşda lövhə: açıq hesabı olan masaların kartları və hər qrupun hesabı. */
+class Board(val tables: List<TableCard>, private val groups: List<J>) {
+    /** Masanın açıq hesabı; masa boşdursa null. */
+    fun detailForTable(tableId: Long): OrderDetail? =
+        groups.firstOrNull { it["is_table"].bool && tableIdOf(it) == tableId && it["unpaid_ids"].items.isNotEmpty() }?.let(::detail)
 
-    /** Sifarişin aid olduğu masanın (qrupun) bütün açıq hesabı. */
-    suspend fun order(orderId: Long): OrderDetail {
-        val group = api.get("dashboard/orders/board").items.firstOrNull { g -> g["orders"].items.any { it["id"].long == orderId } }
-            ?: throw ApiError(404, "Sifariş tapılmadı. Hesab bağlanmış ola bilər.")
+    /** Sifarişin aid olduğu qrupun hesabı. */
+    fun detailForOrder(orderId: Long): OrderDetail? =
+        groups.firstOrNull { g -> g["orders"].items.any { it["id"].long == orderId } }?.let(::detail)
+
+    private fun detail(group: J): OrderDetail {
         val orders = group["orders"].items
         return OrderDetail(
-            tableId = if (group["is_table"].bool) group["key"].str.orEmpty().removePrefix("t").toLongOrNull() else null,
+            tableId = if (group["is_table"].bool) tableIdOf(group) else null,
             title = group["title"].str.orEmpty(),
             orderIds = group["unpaid_ids"].items.map { it.long },
             lines = orders.flatMap { order ->
@@ -109,39 +179,71 @@ class WaiterOrders(private val api: ApiClient) {
         )
     }
 
+    companion object {
+        /** Qrupun açarı "t<masa id>"; oxunmayan açar null olur (sıfırıncı "xəyali" masa yaranmır). */
+        fun tableIdOf(group: J): Long? = group["key"].str?.takeIf { it.startsWith("t") }?.drop(1)?.toLongOrNull()
+
+        fun from(raw: J): Board {
+            val groups = raw.items
+            val tables = groups.filter { it["is_table"].bool && it["unpaid_ids"].items.isNotEmpty() }.mapNotNull { group ->
+                val id = tableIdOf(group) ?: return@mapNotNull null
+                TableCard(
+                    id = id,
+                    name = group["title"].str.orEmpty(),
+                    zone = group["floor"].str,
+                    orderId = group["unpaid_ids"][0].long,
+                    total = group["due"].cents,
+                    waiter = group["orders"].items.firstNotNullOfOrNull { it["waiter"].str },
+                    hourly = !group["hourly"].isNull,
+                )
+            }
+            return Board(tables, groups)
+        }
+    }
+}
+
+/**
+ * Ofisiantın sifariş sorğuları (kassanın Kassa.kt protokolu): masaların vəziyyəti `dashboard/orders/board`-dan,
+ * mətbəxə göndərmə `dashboard/pos/orders` (action=kitchen). Serverdə ayrıca `dashboard/orders/{id}` yoxdur:
+ * kassa da masanın hesabını lövhədəki qrupdan götürür, ona görə [order] lövhəni oxuyur.
+ */
+class WaiterOrders(private val api: ApiClient) {
+    suspend fun fetchBoard(): Board = Board.from(api.get("dashboard/orders/board"))
+
+    /** Açıq hesabı olan masalar. Masasız (özü aparır, çatdırılma) sifarişlər buraya düşmür. */
+    suspend fun board(): List<TableCard> = fetchBoard().tables
+
+    /** Sifarişin aid olduğu masanın (qrupun) bütün açıq hesabı. */
+    suspend fun order(orderId: Long): OrderDetail =
+        fetchBoard().detailForOrder(orderId) ?: throw ApiError(404, "Sifariş tapılmadı. Hesab bağlanmış ola bilər.")
+
     /**
-     * Masaya yeni sifariş mətbəxə gedir; yaranan sifarişin id-si qaytarılır. `clientUuid` təkrar göndərişdə eyni qalır:
-     * cavab itsə də server (PosController::store) ikinci sifariş yaratmır, əvvəlkini qaytarır.
+     * Masaya yeni sifariş mətbəxə gedir. `clientUuid` təkrar göndərişdə eyni qalır: cavab itsə də server
+     * (PosController::store) ikinci sifariş yaratmır, əvvəlkini `duplicate:true` ilə qaytarır.
      */
-    suspend fun send(tableId: Long, lines: List<CartLine>, notes: String, clientUuid: String): Long {
+    suspend fun send(tableId: Long, lines: List<CartLine>, notes: String, clientUuid: String, seating: Seating = Seating.NONE): SentOrder {
         val response = api.post(
             "dashboard/pos/orders",
             mapOf(
                 "action" to "kitchen",
-                "cart" to lines.map { line ->
-                    buildMap {
-                        put("menu_item_id", line.menuItemId)
-                        put("quantity", line.quantity)
-                        put("is_half", false)
-                        put("addon_ids", emptyList<Long>())
-                        if (line.notes.isNotBlank()) put("notes", line.notes.trim())
-                    }
-                },
+                "cart" to lines.map { it.payload() },
                 "delivery_type" to "dinein",
                 "customer_id" to null,
                 "store_table_id" to tableId,
                 "discount_type" to null,
                 "discount_value" to 0,
                 "no_service_charge" to false,
-                "hourly" to false,
-                "guest_count" to null,
+                // Server `hourly` olmayanda true götürür: həmişə açıq göndərilir
+                "hourly" to seating.hourly,
+                "guest_count" to seating.guestCount,
                 "notes" to notes.trim().ifBlank { null },
                 "draft_id" to null,
                 "payment_type_id" to null,
                 "client_uuid" to clientUuid,
             ),
         )
-        return response["order"]["id"].longOrNull ?: throw ApiError(0, "Serverin cavabı oxunmadı.")
+        val id = response["order"]["id"].longOrNull ?: throw ApiError(0, "Serverin cavabı oxunmadı.")
+        return SentOrder(id, response["duplicate"].bool)
     }
 
     companion object {
@@ -155,8 +257,9 @@ class WaiterOrders(private val api: ApiClient) {
 }
 
 /**
- * Bir masanın göndərilməmiş səbəti. `client_uuid` ilk göndərişdə yaranır və yalnız uğurdan sonra silinir:
- * şəbəkə kəsilib təkrar basılsa sifariş iki dəfə yaranmır.
+ * Bir masanın göndərilməmiş səbəti. `client_uuid` ilk göndərişdə yaranır və yalnız cavab alınandan sonra silinir:
+ * şəbəkə kəsilib təkrar basılsa sifariş iki dəfə yaranmır. uuid yarananda səbətin sətirləri [snapshot]-da saxlanır:
+ * ilk sorğu əslində serverə çatıbsa (`duplicate:true`), server yalnız onları qəbul edib, sonrakı dəyişikliklər səbətdə qalır.
  */
 class WaiterCart {
     val lines = mutableStateListOf<CartLine>()
@@ -165,6 +268,7 @@ class WaiterCart {
     var notes: String by mutableStateOf("")
     var pendingUuid: String? = null
         private set
+    private var snapshot: List<CartLine> = emptyList()
 
     val total: Long get() = lines.sumOf { it.total }
     val count: Int get() = lines.sumOf { it.quantity }
@@ -175,11 +279,17 @@ class WaiterCart {
         tableId = table
     }
 
-    fun add(item: MenuItem) {
-        if (item.soldOut) return
-        val index = lines.indexOfFirst { it.menuItemId == item.id && it.notes.isBlank() }
-        if (index >= 0) lines[index] = lines[index].copy(quantity = lines[index].quantity + 1)
-        else lines += CartLine(item.id, item.name, 1, item.price, "")
+    /** Kassanın Kassa.add-ı: eyni seçim və qeyd bir sətirdə toplanır. Bitmiş məhsul əlavə olunmur. */
+    fun add(
+        item: MenuItem, variant: Option? = null, addons: List<Option> = emptyList(), half: Boolean = false,
+        quantity: Int = 1, notes: String = "",
+    ) {
+        if (item.soldOut || quantity <= 0) return
+        val useHalf = half && item.halfPrice != null
+        val line = CartLine(item.id, item.name, quantity, item.unitPrice(variant, addons, useHalf), notes.trim().take(100), variant, addons, useHalf)
+        val index = lines.indexOfFirst { it.sameAs(line) }
+        if (index >= 0) lines[index] = lines[index].copy(quantity = minOf(lines[index].quantity + quantity, 999))
+        else lines += line
     }
 
     fun quantity(menuItemId: Long): Int = lines.filter { it.menuItemId == menuItemId }.sumOf { it.quantity }
@@ -199,20 +309,38 @@ class WaiterCart {
         lines.clear()
         notes = ""
         pendingUuid = null
+        snapshot = emptyList()
     }
 
-    /** Göndərir; xəta (Offline, ApiError) yuxarı çıxır və səbət, uuid saxlanır. */
-    suspend fun send(orders: WaiterOrders): Long {
+    /**
+     * Göndərir; xəta (Offline, ApiError) yuxarı çıxır və səbət, uuid saxlanır. `duplicate:true` gələndə səbətdən
+     * yalnız uuid yarananda səbətdə olan sətirlər çıxılır, sonradan əlavə olunanlar qalır.
+     */
+    suspend fun send(orders: WaiterOrders, seating: Seating = Seating.NONE): SentOrder {
         val table = tableId ?: throw ApiError(0, "Masa seçilməyib.")
         if (lines.isEmpty()) throw ApiError(0, "Səbət boşdur")
-        val uuid = pendingUuid ?: newClientUuid().also { pendingUuid = it }
+        val uuid = pendingUuid ?: newClientUuid().also {
+            pendingUuid = it
+            snapshot = lines.toList()
+        }
         val sent = lines.toList()
-        val id = orders.send(table, sent, notes, uuid)
-        // Sorğu gedərkən əlavə olunan sətir itməsin: yalnız göndərilənlər silinir
-        sent.forEach { lines.remove(it) }
+        val result = orders.send(table, sent, notes, uuid, seating)
+        // Sorğu gedərkən əlavə olunan sətir itməsin: yalnız serverin qəbul etdikləri çıxılır
+        subtract(if (result.duplicate) snapshot else sent)
         notes = ""
         pendingUuid = null
-        return id
+        snapshot = emptyList()
+        return result
+    }
+
+    /** Qəbul olunmuş sətirləri səbətdən çıxır: eyni seçimli sətrin sayı azalır, sıfıra düşən silinir. */
+    private fun subtract(accepted: List<CartLine>) {
+        for (done in accepted) {
+            val index = lines.indexOfFirst { it.sameAs(done) }
+            if (index < 0) continue
+            val left = lines[index].quantity - done.quantity
+            if (left <= 0) lines.removeAt(index) else lines[index] = lines[index].copy(quantity = left)
+        }
     }
 
     @OptIn(ExperimentalUuidApi::class)
