@@ -87,7 +87,12 @@ private class MemoryCookies : CookiesStorage {
  * Kassanın Api.kt protokolu: sessiya cookie-si (yaddaşda), Laravel-in XSRF-TOKEN cookie-si URL-decode olunub
  * X-XSRF-TOKEN başlığı kimi qayıdır, yönləndirmə izlənmir, timeout-lar 8s/45s.
  */
-class ApiClient(baseUrl: String, engine: HttpClientEngine = defaultEngine()) {
+class ApiClient(
+    baseUrl: String,
+    engine: HttpClientEngine = defaultEngine(),
+    /** false: X-AlfaPOS-Net başlığı heç göndərilmir (sahib tətbiqi: həmişə bulud, şəbəkəyə etibar yoxdur). */
+    private val sendsNetwork: Boolean = true,
+) {
     val baseUrl: String = baseUrl.trimEnd('/')
 
     private val cookies = MemoryCookies()
@@ -142,7 +147,7 @@ class ApiClient(baseUrl: String, engine: HttpClientEngine = defaultEngine()) {
                 header("X-Requested-With", "XMLHttpRequest")
                 // Saytın idarəetmə səhifələri bu başlıqla JSON qaytarır (App\Http\Middleware\NativeResponses)
                 header("X-AlfaPOS-Native", "1")
-                network?.let { header("X-AlfaPOS-Net", it) }
+                if (sendsNetwork) network?.let { header("X-AlfaPOS-Net", it) }
                 xsrfToken?.let { header("X-XSRF-TOKEN", it) }
                 cookies.csrf?.let { header("X-CSRF-TOKEN", it) }
                 val payload = when {

@@ -55,6 +55,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.alfapos.shared.ui.Banner
+import app.alfapos.shared.ui.Chip
+import app.alfapos.shared.ui.Palette
+import app.alfapos.shared.ui.PhoneHeader
+import app.alfapos.shared.ui.PhoneIcon
+import app.alfapos.shared.ui.money
 import app.alfapos.shared.waiter.TableCard
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch

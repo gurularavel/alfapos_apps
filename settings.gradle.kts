@@ -17,3 +17,4 @@ dependencyResolutionManagement {
 rootProject.name = "AlfaPOSApps"
 include(":shared")
 include(":waiter")
+include(":owner")

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    alfapos.app Let's Encrypt sertifikatı işlədir (kök: ISRG Root X1 / X2). Android 7.0 və köhnələrinin sistemində bu köklər
+    yoxdur ("Trust anchor for certification path not found"), ona görə tətbiqin içində də verilir. Sistem kökləri də qalır.
+    Sahib tətbiqi yalnız https://alfapos.app ilə işləyir: cleartext bağlıdır.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/isrg_root_x1" />
+            <certificates src="@raw/isrg_root_x2" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

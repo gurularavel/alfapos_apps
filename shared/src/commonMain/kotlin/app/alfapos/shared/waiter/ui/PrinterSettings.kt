@@ -28,6 +28,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.alfapos.shared.ui.Banner
+import app.alfapos.shared.ui.Palette
+import app.alfapos.shared.ui.PhoneHeader
+import app.alfapos.shared.ui.PrimaryButton
+import app.alfapos.shared.ui.SecondaryButton
 
 /**
  * Printerlər (kassanın Ayarlar → Printerlər kartı): qəbz printeri, defolt mətbəx printeri və kassada çap olunan

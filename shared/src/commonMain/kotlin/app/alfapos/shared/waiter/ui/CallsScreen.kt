@@ -31,6 +31,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.alfapos.shared.ui.Banner
+import app.alfapos.shared.ui.Palette
+import app.alfapos.shared.ui.PhoneHeader
+import app.alfapos.shared.ui.PrimaryButton
 import app.alfapos.shared.waiter.WaiterCall
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch

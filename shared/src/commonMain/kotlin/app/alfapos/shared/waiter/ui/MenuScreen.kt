@@ -20,8 +20,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
@@ -51,6 +51,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.alfapos.shared.ui.Chip
+import app.alfapos.shared.ui.Palette
+import app.alfapos.shared.ui.PhoneHeader
+import app.alfapos.shared.ui.PrimaryButton
+import app.alfapos.shared.ui.SecondaryButton
+import app.alfapos.shared.ui.money
 import app.alfapos.shared.waiter.MenuItem
 import app.alfapos.shared.waiter.Option
 import app.alfapos.shared.waiter.TableCard
