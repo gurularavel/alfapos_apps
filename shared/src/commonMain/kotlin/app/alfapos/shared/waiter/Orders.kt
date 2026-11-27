@@ -87,7 +87,8 @@ data class TableCard(
 /**
  * Sifarişin abunə haqqı (kassanın orderBody-si: `hourly`, `guest_count`; Kassa.kt hourlyApplies / loadTableGroup).
  * Abunə tenant-da aktivdirsə və masa boşdursa (yeni hesab saatla açılır) və ya masanın açıq hesabı artıq saatladırsa gedir.
- * Boş masada 1 nəfər. Dolu masaya əlavə sifariş yeni qonaq saymır: server əlavədə `guest_count` yoxdursa 0 götürür.
+ * Kassa kimi: abunə gedəndə `guest_count` həmişə 1-dir (boş masada da, saatla açılmış dolu masaya əlavədə də;
+ * server əlavədə bunu yeni gələn 1 nəfər kimi sayır). Abunə yoxdursa null.
  */
 data class Seating(val hourly: Boolean, val guestCount: Int?) {
     companion object {
@@ -95,7 +96,7 @@ data class Seating(val hourly: Boolean, val guestCount: Int?) {
 
         fun of(hourlyActive: Boolean, table: TableCard): Seating {
             val hourly = hourlyActive && (!table.busy || table.hourly)
-            return Seating(hourly, if (hourly && !table.busy) 1 else null)
+            return Seating(hourly, if (hourly) 1 else null)
         }
     }
 }

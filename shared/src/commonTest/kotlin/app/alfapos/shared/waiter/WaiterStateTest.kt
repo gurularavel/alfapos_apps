@@ -120,6 +120,19 @@ class WaiterStateTest {
     }
 
     @Test
+    fun busy_hourly_table_sends_one_guest_like_the_kassa() = runTest {
+        board = BOARD_T1
+        val state = loggedIn()
+        state.openTable(state.table(1))
+        state.loadOrder(state.table(1))
+        state.cart.add(MenuItem(11, "Plov", 800, 1))
+        state.send()
+
+        assertEquals(true, sent.single()["hourly"].bool)
+        assertEquals(1, sent.single()["guest_count"].long)
+    }
+
+    @Test
     fun duplicate_with_newer_lines_stays_on_order_with_message() = runTest {
         val state = loggedIn()
         state.openTable(state.table(1))

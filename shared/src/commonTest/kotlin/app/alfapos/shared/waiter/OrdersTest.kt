@@ -177,9 +177,9 @@ class OrdersTest {
         val busyHourly = busy.copy(hourly = true)
         // Boş masa saatla açılır, 1 nəfər
         assertEquals(Seating(true, 1), Seating.of(true, free))
-        // Dolu masa: hesab saatla açılmayıbsa abunə yoxdur, saatladırsa əlavə sifariş yeni qonaq saymır
+        // Dolu masa: hesab saatla açılmayıbsa abunə yoxdur, saatladırsa kassa kimi yenə 1 nəfər gedir
         assertEquals(Seating(false, null), Seating.of(true, busy))
-        assertEquals(Seating(true, null), Seating.of(true, busyHourly))
+        assertEquals(Seating(true, 1), Seating.of(true, busyHourly))
         // Tenant-da abunə yoxdursa heç vaxt
         assertEquals(Seating(false, null), Seating.of(false, free))
         assertEquals(Seating(false, null), Seating.of(false, busyHourly))
@@ -191,10 +191,10 @@ class OrdersTest {
         val orders = WaiterOrders(api { bodies += body(it); """{"order":{"id":79}}""" })
         val line = listOf(CartLine(11, "Plov", 1, 800, ""))
         orders.send(1, line, "", "6f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f", Seating(true, 1))
-        orders.send(3, line, "", "7f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f", Seating(true, null))
+        orders.send(3, line, "", "7f1c2b8e-1d2a-4c3b-9e4f-0a1b2c3d4e5f", Seating(false, null))
         assertEquals(true, bodies[0]["hourly"].bool)
         assertEquals(1, bodies[0]["guest_count"].long)
-        assertEquals(true, bodies[1]["hourly"].bool)
+        assertEquals(false, bodies[1]["hourly"].bool)
         assertTrue(bodies[1]["guest_count"].isNull)
     }
 
