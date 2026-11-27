@@ -85,7 +85,7 @@ fun OrderScreen(state: WaiterState, table: TableCard) {
             if (detail?.tableId != null && !state.sending) PhoneIcon(Icons.Filled.SwapHoriz, "Masanı köçür") { state.startTransfer() }
         }
         state.error?.let { Banner(it, error = true) }
-        state.printError?.let { Banner(it, error = true, tag = "print_error") }
+        state.printError?.let { Banner(it, error = true, tag = "print_error") { state.dismissPrintError() } }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),

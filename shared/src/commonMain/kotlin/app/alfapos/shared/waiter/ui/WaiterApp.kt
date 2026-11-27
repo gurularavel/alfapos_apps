@@ -73,7 +73,7 @@ import app.alfapos.shared.print.PrintDoc
 import app.alfapos.shared.print.PrintFailed
 import app.alfapos.shared.print.PrintSettings
 import app.alfapos.shared.print.PrinterAddresses
-import app.alfapos.shared.print.ReceiptPrinter
+import app.alfapos.shared.print.receiptPrinter
 import app.alfapos.shared.store.MemoryStore
 import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
@@ -128,7 +128,7 @@ class WaiterState(
     val appVersion: String = "1.0.0",
     /** Bu telefonun printer ünvanları (Printerlər ekranı). */
     val printers: PrinterAddresses = PrinterAddresses(MemoryStore()),
-    private val printer: DocPrinter = ReceiptPrinter(),
+    private val printer: DocPrinter = receiptPrinter(),
     /** Çap ekrandan asılı deyil: göndərişdən sonra Masalar açılanda da davam edir. */
     private val printScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
@@ -566,7 +566,6 @@ class WaiterState(
         clearModes()
         error = null
         notice = null
-        printError = null
         screen = WaiterScreen.Printers
     }
 
@@ -578,7 +577,7 @@ class WaiterState(
     fun testPrint(address: String) {
         notice = null
         if (address.isBlank()) {
-            printError = "Sınaq çapı: Printer təyin olunmayıb."
+            failPrint("Sınaq çapı", "Sınaq çapı: Printer təyin olunmayıb.")
             return
         }
         background("Sınaq çapı") {
@@ -591,7 +590,7 @@ class WaiterState(
     fun printCheck(table: TableCard) {
         val address = printers.receipt
         if (address.isBlank()) {
-            printError = "Qəbz printeri təyin olunmayıb: Masalar → ⋮ → Printerlər."
+            failPrint("Hesab çeki", "Qəbz printeri təyin olunmayıb: Masalar → ⋮ → Printerlər.")
             return
         }
         if (printingCheck) return
@@ -604,17 +603,26 @@ class WaiterState(
 
     /**
      * Mətbəx çeki (kassanın printKitchen-i): sayt "avtomatik mətbəx çeki" deyirsə, cavabdakı hər şöbənin çeki öz printerinə.
-     * Telefonda printer yazılmayıbsa səssizcə keçilir: çeki kassa və ya mətbəxin çap stansiyası çap edir.
+     * Kassada çap olunan (`print_at = pos`) şöbələrin çekini yalnız göndərən cihaz çap edir: printeri olmayan şöbə üçün
+     * xəbərdarlıq zolağı çıxır (kassanın "Printer təyin olunmayıb"-ı), sifariş isə yerində qalır.
      */
     private fun printKitchen(sent: SentOrder) {
         if (!printSettings.autoPrintKot || sent.printDepartments.isEmpty()) return
-        if (!printers.anyConfigured(printSettings.departments)) return
-        background("Mətbəx çeki") {
+        // Heç bir printer yoxdursa çeki serverdən oxumağa ehtiyac yoxdur
+        if (!printers.anyConfigured(printSettings.departments)) {
+            failPrint(KITCHEN, noPrinter(KITCHEN))
+            return
+        }
+        background(KITCHEN) {
             val ticket = orders().kitchenTicket(sent.orderId, sent.departmentsQuery)
             var failure: PrintFailed? = null
+            var missing = false
             ticket.slips.forEach { slip ->
                 val address = printers.kitchen(slip.departmentId)
-                if (address.isBlank()) return@forEach
+                if (address.isBlank()) {
+                    missing = true
+                    return@forEach
+                }
                 // Bir printer alınmasa da o biri şöbələrin çeki çap olunur
                 try {
                     printer.print(address, PrintDoc.Kitchen(printSettings, ticket, slip))
@@ -623,6 +631,7 @@ class WaiterState(
                 }
             }
             failure?.let { throw it }
+            if (missing) throw MissingPrinter(noPrinter(KITCHEN))
         }
     }
 
@@ -630,8 +639,11 @@ class WaiterState(
     private fun printTransferSlip(moved: Moved) {
         val query = moved.slipQuery ?: return
         val address = printers.kitchen(null)
-        if (address.isBlank()) return
-        background("Köçürmə çeki", ignoreServerErrors = true) {
+        if (address.isBlank()) {
+            failPrint(TRANSFER, noPrinter(TRANSFER))
+            return
+        }
+        background(TRANSFER, ignoreServerErrors = true) {
             printer.print(address, PrintDoc.Transfer(printSettings, orders().transferSlip(query)))
         }
     }
@@ -643,24 +655,46 @@ class WaiterState(
      * Sessiya bitibsə də PIN ekranı açılmır — yalnız mesaj.
      */
     private fun background(label: String, ignoreServerErrors: Boolean = false, onDone: () -> Unit = {}, block: suspend () -> Unit) {
-        printError = null
         printJobs.removeAll { it.isCompleted }
         printJobs += printScope.launch {
             try {
                 block()
+                // Uğurlu çap yalnız öz növünün köhnə xətasını silir: başqa çekin görülməmiş xətası qalır
+                if (printErrorLabel == label) dismissPrintError()
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: MissingPrinter) {
+                failPrint(label, e.message.orEmpty())
             } catch (e: PrintFailed) {
-                printError = "$label: ${e.message}"
+                failPrint(label, "$label: ${e.message}")
             } catch (e: ApiError) {
-                if (!ignoreServerErrors) printError = "$label: ${e.message}"
+                if (!ignoreServerErrors) failPrint(label, "$label: ${e.message}")
             } catch (e: Exception) {
-                printError = "$label: ${e.message ?: e::class.simpleName}"
+                failPrint(label, "$label: ${e.message ?: e::class.simpleName}")
             } finally {
                 onDone()
             }
         }
     }
+
+    /** Hansı çapın xətası zolaqdadır (eyni növ çap alınanda silinir). */
+    private var printErrorLabel: String? by mutableStateOf(null)
+
+    private fun failPrint(label: String, message: String) {
+        printErrorLabel = label
+        printError = message
+    }
+
+    /** Çap xətası zolağı bağlanır (toxunanda). */
+    fun dismissPrintError() {
+        printError = null
+        printErrorLabel = null
+    }
+
+    /** Çek üçün printer yazılmayıb (kassanın "Printer təyin olunmayıb"-ı). */
+    private class MissingPrinter(message: String) : Exception(message)
+
+    private fun noPrinter(label: String) = "$label çap olunmadı: printer təyin olunmayıb (Masalar → ⋮ → Printerlər)"
 
     /** Fon çaplarının bitməsini gözləyir (testlər üçün). */
     internal suspend fun awaitPrinting() {
@@ -681,6 +715,8 @@ class WaiterState(
 
     companion object {
         const val DUPLICATE_MESSAGE = "Əvvəlki göndəriş artıq qəbul olunub. Yeni məhsulları yenidən göndərin."
+        private const val KITCHEN = "Mətbəx çeki"
+        private const val TRANSFER = "Köçürmə çeki"
     }
 
     private fun label(connection: Connection) = if (connection.viaHub) "Windows kassa" else "alfapos.app"
@@ -795,13 +831,14 @@ internal fun Chip(text: String, active: Boolean, onClick: () -> Unit) {
     }
 }
 
-/** Ekranın yuxarısındakı mesaj: xəta qırmızı, uğur yaşıl. */
+/** Ekranın yuxarısındakı mesaj: xəta qırmızı, uğur yaşıl. `onDismiss` varsa toxunanda bağlanır. */
 @Composable
-internal fun Banner(text: String, error: Boolean, tag: String = if (error) "error" else "notice") {
+internal fun Banner(text: String, error: Boolean, tag: String = if (error) "error" else "notice", onDismiss: (() -> Unit)? = null) {
     Text(
         text, color = if (error) Palette.Red600 else Palette.Brand700, fontSize = 15.sp, fontWeight = FontWeight.SemiBold,
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(RoundedCornerShape(12.dp))
-            .background(if (error) Palette.Red50 else Palette.Brand50).padding(12.dp).testTag(tag),
+            .background(if (error) Palette.Red50 else Palette.Brand50)
+            .let { if (onDismiss != null) it.clickable(onClickLabel = "Bağla", onClick = onDismiss) else it }.padding(12.dp).testTag(tag),
     )
 }
 

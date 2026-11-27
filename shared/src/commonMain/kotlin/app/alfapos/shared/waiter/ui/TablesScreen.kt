@@ -100,7 +100,7 @@ fun TablesScreen(state: WaiterState) {
         if (move != null) ModeBanner("${move.quantity} × ${move.title} köçürülür — hədəf masaya toxunun") { state.clearModes() }
         state.notice?.let { Banner(it, error = false) }
         state.error?.let { Banner(it, error = true) }
-        state.printError?.let { Banner(it, error = true, tag = "print_error") }
+        state.printError?.let { Banner(it, error = true, tag = "print_error") { state.dismissPrintError() } }
         if (zones.size > 1) {
             Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 6.dp),

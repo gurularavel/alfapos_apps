@@ -475,6 +475,9 @@ class WaiterScreensTest {
         compose.onNodeWithTag("print_error").assertIsDisplayed()
         compose.onNodeWithText("Mətbəx çeki: Printerə çatmaq olmadı (10.0.0.9:9100): connect timed out").assertIsDisplayed()
         shot("tables_print_error")
+        compose.onNodeWithTag("print_error").performClick()
+        settle { state.printError == null }
+        compose.onNodeWithTag("print_error").assertDoesNotExist()
     }
 
     companion object {

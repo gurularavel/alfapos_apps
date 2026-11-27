@@ -14,11 +14,9 @@ interface DocPrinter {
 
 /**
  * Şəbəkə termal printeri (ESC/POS, port 9100), kassanın print/Printer.kt-si: çek şəkil kimi (GS v 0) gedir, sonda kəsilir.
- * Android-də android.graphics ilə çəkilir; iOS hissəsi sonrakı mərhələdədir.
+ * Android-də android.graphics ilə çəkilir; iOS hissəsi sonrakı mərhələdədir. Testlərdə [DocPrinter]-in saxtası qoyulur.
  */
-expect class ReceiptPrinter() : DocPrinter {
-    override suspend fun print(address: String, doc: PrintDoc)
-}
+expect fun receiptPrinter(): DocPrinter
 
 /**
  * Bu telefonun printerləri (kassanın Prefs.receiptPrinter / kitchenPrinter-i): `printer.receipt`, defolt mətbəx `printer.kitchen`,
@@ -37,7 +35,7 @@ class PrinterAddresses(private val store: KeyValueStore) {
 
     fun setKitchen(departmentId: Long?, address: String) = store.set(key(departmentId), address.trim().ifEmpty { null })
 
-    /** Telefonda heç olmasa bir printer yazılıb (yoxdursa avtomatik çap səssizcə keçilir: çapı kassa və ya çap stansiyası edir). */
+    /** Telefonda heç olmasa bir printer yazılıb (yoxdursa mətbəx çeki serverdən oxunmur, dərhal xəbərdarlıq çıxır). */
     fun anyConfigured(departments: List<Department>): Boolean =
         receipt.isNotBlank() || ownKitchen(null).isNotBlank() || departments.any { ownKitchen(it.id).isNotBlank() }
 

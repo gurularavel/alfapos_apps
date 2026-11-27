@@ -44,7 +44,7 @@ fun PrinterSettingsScreen(state: WaiterState) {
     Column(Modifier.fillMaxSize().background(Palette.Page).systemBarsPadding()) {
         PhoneHeader("Printerlər", "Wi‑Fi / kabel, port 9100", onBack = { state.back() })
         state.notice?.let { Banner(it, error = false) }
-        state.printError?.let { Banner(it, error = true, tag = "print_error") }
+        state.printError?.let { Banner(it, error = true, tag = "print_error") { state.dismissPrintError() } }
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),

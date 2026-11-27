@@ -69,7 +69,7 @@ class PrinterTest {
     }
 
     /** Printerin yerinə: nəyin hara çap olunduğunu yazır, istəsək xəta atır. */
-    private class FakePrinter(var fail: String? = null) : DocPrinter {
+    private class FakePrinter(@Volatile var fail: String? = null) : DocPrinter {
         val printed = Collections.synchronizedList(mutableListOf<Pair<String, PrintDoc>>())
 
         override suspend fun print(address: String, doc: PrintDoc) {
@@ -85,10 +85,10 @@ class PrinterTest {
         return PrintDoc.Kitchen(settings, ticket, ticket.slips.first())
     }
 
-    /** Sənədin şəkli: baxmaq üçün src/androidUnitTest/receipts-ə yazılır. */
+    /** Sənədin şəkli: baxmaq üçün build/receipts-ə yazılır (repoya düşmür). */
     private fun render(doc: PrintDoc, name: String): Bitmap {
         val bitmap = Raster.render(doc.receipt())
-        val dir = File("src/androidUnitTest/receipts").apply { mkdirs() }
+        val dir = File("build/receipts").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
         return bitmap
     }
@@ -150,7 +150,7 @@ class PrinterTest {
         ServerSocket(0).use { server ->
             var received = ByteArray(0)
             val reader = thread { server.accept().use { received = it.getInputStream().readBytes() } }
-            runBlocking { ReceiptPrinter().print("127.0.0.1:${server.localPort}", kitchenDoc()) }
+            runBlocking { receiptPrinter().print("127.0.0.1:${server.localPort}", kitchenDoc()) }
             reader.join(10_000)
 
             assertTrue("bayt gəlmədi", received.size > 1_000)
@@ -166,10 +166,10 @@ class PrinterTest {
     @Test
     fun unreachable_printer_fails_with_message() {
         val port = ServerSocket(0).use { it.localPort }
-        val error = runCatching { runBlocking { ReceiptPrinter().print("127.0.0.1:$port", kitchenDoc()) } }.exceptionOrNull()
+        val error = runCatching { runBlocking { receiptPrinter().print("127.0.0.1:$port", kitchenDoc()) } }.exceptionOrNull()
         assertTrue(error is PrintFailed)
         assertTrue(error!!.message!!.startsWith("Printerə çatmaq olmadı (127.0.0.1:$port)"))
-        val blank = runCatching { runBlocking { ReceiptPrinter().print(" ", kitchenDoc()) } }.exceptionOrNull()
+        val blank = runCatching { runBlocking { receiptPrinter().print(" ", kitchenDoc()) } }.exceptionOrNull()
         assertEquals("Printer təyin olunmayıb.", blank?.message)
     }
 
@@ -234,13 +234,72 @@ class PrinterTest {
     }
 
     @Test
-    fun no_printer_configured_skips_auto_print_silently() = runTest {
+    fun no_printer_configured_warns_but_order_is_sent() = runTest {
         val printer = FakePrinter()
         val state = loggedIn(printer)
         sendPlov(state)
 
+        // Kassada çap olunan şöbələri yalnız göndərən cihaz çap edir: printer yoxdursa xəbərdarlıq (kassa kimi)
+        assertEquals(WaiterScreen.Tables, state.screen)
+        assertTrue(state.cart.lines.isEmpty())
+        assertEquals("Masa 1: sifariş mətbəxə getdi", state.notice)
+        assertNull(state.error)
         assertTrue(printer.printed.isEmpty())
-        assertTrue(requests.none { it.contains("/kitchen") })
+        assertEquals(NO_KITCHEN_PRINTER, state.printError)
+    }
+
+    @Test
+    fun department_without_printer_warns_while_others_print() = runTest {
+        printers.setKitchen(5, "10.0.0.5")
+        val printer = FakePrinter()
+        val state = loggedIn(printer)
+        sendPlov(state)
+
+        assertEquals(listOf("10.0.0.5"), printer.printed.map { it.first })
+        assertEquals(NO_KITCHEN_PRINTER, state.printError)
+    }
+
+    @Test
+    fun move_without_printer_warns_about_transfer_slip() = runTest {
+        val printer = FakePrinter()
+        val state = loggedIn(printer)
+        state.openTable(state.tables.first { it.id == 3L })
+        state.loadOrder(state.tables.first { it.id == 3L })
+        state.startMoveItem(state.detail!!.lines.first { it.id == 1L }, 1)
+        state.tapTable(state.tables.first { it.id == 1L })
+        state.awaitPrinting()
+
+        assertEquals("Köçürüldü.", state.notice)
+        assertTrue(printer.printed.isEmpty())
+        assertEquals("Köçürmə çeki çap olunmadı: printer təyin olunmayıb (Masalar → ⋮ → Printerlər)", state.printError)
+    }
+
+    @Test
+    fun later_print_does_not_wipe_unseen_failure() = runTest {
+        printers.receipt = "10.0.0.1"
+        val printer = FakePrinter(fail = "Printerə çatmaq olmadı (10.0.0.1:9100): timeout")
+        val state = loggedIn(printer)
+        sendPlov(state)
+        val failure = "Mətbəx çeki: Printerə çatmaq olmadı (10.0.0.1:9100): timeout"
+        assertEquals(failure, state.printError)
+
+        // Başqa çap (hesab çeki) alınsa da görülməmiş mətbəx xətası qalır
+        printer.fail = null
+        state.printCheck(state.tables.first { it.id == 3L })
+        state.awaitPrinting()
+        assertEquals(1, printer.printed.size)
+        assertEquals(failure, state.printError)
+
+        // Bağlananda itir
+        state.dismissPrintError()
+        assertNull(state.printError)
+
+        // Eyni növ çap alınanda öz xətası silinir
+        printer.fail = "x"
+        sendPlov(state)
+        assertEquals("Mətbəx çeki: x", state.printError)
+        printer.fail = null
+        sendPlov(state)
         assertNull(state.printError)
     }
 
@@ -297,6 +356,8 @@ class PrinterTest {
     }
 
     companion object {
+        const val NO_KITCHEN_PRINTER = "Mətbəx çeki çap olunmadı: printer təyin olunmayıb (Masalar → ⋮ → Printerlər)"
+
         val BOOTSTRAP = """
             {"user":{"id":7,"name":"Aysel","scopes":["ORDERS"],"is_admin":false},
              "shop":{"name":"Dükan","address":"Bakı, Nizami küç. 5","phone":"+994125551122"},

@@ -15,10 +15,19 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** Kassanın Printer.print-i: sənəd şəklə çevrilir, ESC/POS baytları 9100 portuna göndərilir. Növbə ilə (bir anda bir çek). */
-actual class ReceiptPrinter actual constructor() : DocPrinter {
-    actual override suspend fun print(address: String, doc: PrintDoc) {
+actual fun receiptPrinter(): DocPrinter = NetworkPrinter
+
+private object NetworkPrinter : DocPrinter {
+    override suspend fun print(address: String, doc: PrintDoc) {
         val target = PrinterAddresses.parse(address) ?: throw PrintFailed("Printer təyin olunmayıb.")
-        val bytes = withContext(Dispatchers.Default) { EscPos.encode(Raster.render(doc.receipt())) }
+        val bytes = withContext(Dispatchers.Default) {
+            val bitmap = Raster.render(doc.receipt())
+            try {
+                EscPos.encode(bitmap)
+            } finally {
+                bitmap.recycle()
+            }
+        }
         try {
             send(target, bytes)
         } catch (e: IOException) {
@@ -39,10 +48,8 @@ actual class ReceiptPrinter actual constructor() : DocPrinter {
         }
     }
 
-    private companion object {
-        /** Bütün printerlər üçün bir növbə (kassa kimi): eyni printerə iki çek qarışmır. */
-        val lock = Mutex()
-    }
+    /** Bütün printerlər üçün bir növbə (kassa kimi): eyni printerə iki çek qarışmır. */
+    private val lock = Mutex()
 }
 
 /** Çekin şəkli (kassanın Receipt.render-i): monospace şrift, simvol eni = kağız eni / simvol sayı. */
