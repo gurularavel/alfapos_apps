@@ -73,12 +73,12 @@ sealed interface OwnerScreen {
 }
 
 /** Alt naviqasiyanın bölmələri. */
-enum class OwnerTab(val title: String) {
-    Today("Bu gün"),
-    Reports("Hesabatlar"),
-    Stock("Anbar"),
-    Returns("Ləğvlər"),
-    Invoices("Fakturalar"),
+enum class OwnerTab(val title: String, val scopes: String) {
+    Today("Bu gün", "DASHBOARD"),
+    Reports("Hesabatlar", "REPORTS"),
+    Stock("Anbar", "INVENTORY"),
+    Returns("Ləğvlər", "APPROVE,REPORTS"),
+    Invoices("Fakturalar", "INVOICES"),
 }
 
 /**
@@ -91,10 +91,13 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
 
     var screen: OwnerScreen by mutableStateOf(if (restored != null) OwnerScreen.Main else OwnerScreen.Login)
         private set
-    var tab: OwnerTab by mutableStateOf(OwnerTab.Today)
+    var tab: OwnerTab by mutableStateOf(OwnerTab.entries.firstOrNull { restored?.allows(it.scopes) == true } ?: OwnerTab.Today)
         private set
     var owner: Owner? by mutableStateOf(restored)
         private set
+
+    /** Bu istifadəçinin görə bildiyi bölmələr (menecerdə serverin icazələrinə görə). */
+    val tabs: List<OwnerTab> get() = OwnerTab.entries.filter { owner?.allows(it.scopes) == true }
 
     /** "Bu gün" ekranı bu dəyər dəyişəndə yenidən yüklənir (tətbiq önə qayıdanda). */
     var todayReloads: Int by mutableStateOf(0)
@@ -151,7 +154,7 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
         val signedIn = guarded { auth.login(email, password) } ?: return
         email = email.trim()
         owner = signedIn
-        tab = OwnerTab.Today
+        tab = tabs.firstOrNull() ?: OwnerTab.Reports
         // "Bu gün" ekranı açılanda özü yükləyir: giriş ekranının coroutine-i ekran dəyişəndə ləğv olunur
         screen = OwnerScreen.Main
     }
@@ -311,7 +314,7 @@ private fun MainScreen(state: OwnerState) {
             }
         }
         NavigationBar(containerColor = Color.White, tonalElevation = 0.dp) {
-            OwnerTab.entries.forEach { tab ->
+            state.tabs.forEach { tab ->
                 NavigationBarItem(
                     selected = state.tab == tab,
                     onClick = { state.select(tab) },

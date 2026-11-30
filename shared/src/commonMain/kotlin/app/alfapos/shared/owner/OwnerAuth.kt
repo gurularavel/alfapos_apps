@@ -9,7 +9,10 @@ import io.ktor.client.engine.HttpClientEngine
 import kotlinx.coroutines.CancellationException
 
 /** Daxil olmuş restoran sahibi (`native/owner-login` cavabı): ad, rol, icazələr və restoranın adı. */
-data class Owner(val id: Long, val name: String, val role: String, val scopes: Set<String>, val shop: String)
+data class Owner(val id: Long, val name: String, val role: String, val scopes: Set<String>, val shop: String) {
+    /** Sahib (admin) hər şeyi görür; menecer yalnız icazəsi olan bölmələri (serverin scope qaydası ilə eyni). */
+    fun allows(scopeList: String): Boolean = role == "admin" || scopeList.split(',').any { it.trim() in scopes }
+}
 
 /**
  * Sahibin e-poçt və parolla girişi. Server həmişə [SERVER]-dir. Sessiya [api]-nin cookie-sidir: klientin
