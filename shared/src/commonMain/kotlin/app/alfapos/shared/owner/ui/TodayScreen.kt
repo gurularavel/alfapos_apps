@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -307,9 +308,26 @@ private fun Goal(revenue: Double, goal: Double) {
     }
 }
 
+/** Qrafikin sırasını açıb-bağlayan düymə: açıqda rəngli kvadrat, bağlıda boz və üstündən xətt. */
+@Composable
+private fun SeriesToggle(title: String, color: Color, on: Boolean, tag: String, onClick: () -> Unit) {
+    Row(
+        Modifier.clip(RoundedCornerShape(50)).border(1.dp, if (on) color else Palette.Zinc200, RoundedCornerShape(50))
+            .background(if (on) color.copy(alpha = 0.10f) else Color.White)
+            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 6.dp).testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(10.dp).clip(RoundedCornerShape(2.dp)).background(if (on) color else Palette.Zinc200))
+        Text(
+            title, Modifier.padding(start = 6.dp), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+            color = if (on) Palette.Ink else Palette.Zinc400,
+            textDecoration = if (on) null else TextDecoration.LineThrough,
+        )
+    }
+}
+
 @Composable
 private fun Hourly(hours: List<J>) {
-    val max = maxOf(hours.maxOfOrNull { maxOf(it["total"].double, it["last_week"].double) } ?: 1.0, 1.0)
     val peak = hours.maxByOrNull { it["total"].double }?.takeIf { it["total"].double > 0 }
     val now = Fmt.hourNow()
     val todaySum = hours.sumOf { it["total"].double }
@@ -325,19 +343,24 @@ private fun Hourly(hours: List<J>) {
             color = if (delta >= 0) Palette.Brand600 else Palette.Red600,
         )
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(vertical = 6.dp)) {
-        Text("■ bu gün", fontSize = 12.sp, color = Palette.Brand500)
-        Text("■ keçən həftə", fontSize = 12.sp, color = Palette.Zinc400)
+    // Toxunanda o sıra qrafikdə gizlənir / görünür (ikisi birdən söndürülmür)
+    var showToday by remember { mutableStateOf(true) }
+    var showLastWeek by remember { mutableStateOf(true) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+        SeriesToggle("bu gün", Palette.Brand500, showToday, "series_today") { if (!showToday || showLastWeek) showToday = !showToday }
+        SeriesToggle("keçən həftə", Palette.Zinc400, showLastWeek, "series_last_week") { if (!showLastWeek || showToday) showLastWeek = !showLastWeek }
     }
+    // Miqyas yalnız görünən sıralara görə: biri gizlənəndə o biri bütün hündürlüyü tutur
+    val scale = maxOf(hours.maxOfOrNull { maxOf(if (showToday) it["total"].double else 0.0, if (showLastWeek) it["last_week"].double else 0.0) } ?: 1.0, 1.0)
     Row(Modifier.fillMaxWidth().height(150.dp), horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.Bottom) {
         hours.forEach { h ->
             val isPeak = peak != null && h["hour"].long == peak["hour"].long
             val current = h["hour"].long == now
             Column(Modifier.weight(1f).fillMaxHeight(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.BottomCenter) {
-                    val past = (h["last_week"].double / max).toFloat()
+                    val past = if (showLastWeek) (h["last_week"].double / scale).toFloat() else 0f
                     if (past > 0) Box(Modifier.fillMaxWidth().fillMaxHeight(past).clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp)).background(Palette.Zinc200))
-                    val share = (h["total"].double / max).toFloat()
+                    val share = if (showToday) (h["total"].double / scale).toFloat() else 0f
                     if (share > 0) {
                         Box(
                             Modifier.fillMaxWidth(0.7f).fillMaxHeight(share.coerceAtLeast(0.02f)).clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))

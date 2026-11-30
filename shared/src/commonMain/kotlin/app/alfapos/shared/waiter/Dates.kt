@@ -44,6 +44,24 @@ object Dates {
     /** Ayın birinci günü. */
     fun monthStart(day: String): String = if (parseDay(day) != null) day.take(8) + "01" else day
 
+    /** Ayın son günü. */
+    fun monthEnd(day: String): String {
+        if (parseDay(day) == null) return day
+        val y = day.take(4).toLong()
+        val m = day.substring(5, 7).toLong()
+        val next = if (m == 12L) daysFromCivil(y + 1, 1, 1) else daysFromCivil(y, m + 1, 1)
+        return day(next - 1)
+    }
+
+    /** İl və ay → həmin ayın birinci günü: (2026, 11) → "2026-11-01". */
+    fun firstOf(year: Int, month: Int): String = "${year.toString().padStart(4, '0')}-${two(month.toLong())}-01"
+
+    /** Gün → UTC gecə yarısının millisaniyəsi (tarix seçicisi üçün); oxunmayanda null. */
+    fun utcMillis(day: String): Long? = parseDay(day)?.let { it * DAY_MS }
+
+    /** Tarix seçicisinin UTC millisaniyəsi → "yyyy-MM-dd". */
+    fun fromUtcMillis(millis: Long): String = day(millis.floorDiv(DAY_MS))
+
     /** "Bu gün", "Sabah" və ya "20.11.2026". */
     fun title(day: String, today: String = today()): String = when (day) {
         today -> "Bu gün"

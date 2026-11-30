@@ -237,6 +237,45 @@ class OwnerDataTest {
         assertEquals("2026-11-26" to "2026-11-26", Period.Yesterday.range("2026-11-27"))
         assertEquals("2026-11-23" to "2026-11-27", Period.Week.range("2026-11-27"))
         assertEquals("2026-11-01" to "2026-11-27", Period.Month.range("2026-11-27"))
+        assertEquals("2026-10-01" to "2026-10-31", Period.LastMonth.range("2026-11-27"))
+        assertEquals("2025-12-01" to "2025-12-31", Period.LastMonth.range("2026-01-15"))
+        assertEquals("2026-01-01" to "2026-11-27", Period.Year.range("2026-11-27"))
+        assertEquals("2024-02-29", Dates.monthEnd("2024-02-10"))
+        assertEquals("2026-12-31", Dates.monthEnd("2026-12-01"))
+        assertEquals("2026-11-27", Dates.fromUtcMillis(Dates.utcMillis("2026-11-27")!!))
+    }
+
+    @Test
+    fun custom_period_picks_whole_months_years_and_calendar_days() {
+        val period = PeriodModel { "2026-11-27" }
+        period.choose(Period.Custom)
+        // Bu ay: bu günə qədər; keçmiş ay: bütöv; gələcək ay seçilmir
+        period.chooseMonth(11)
+        assertEquals("2026-11-01" to "2026-11-27", period.from to period.to)
+        assertTrue(period.isMonth(11))
+        period.chooseMonth(2)
+        assertEquals("2026-02-01" to "2026-02-28", period.from to period.to)
+        period.chooseMonth(12)
+        assertEquals("2026-02-01" to "2026-02-28", period.from to period.to)
+        assertTrue(period.isFuture(12))
+        // Keçən il: bütöv il; bu ildən sonraya keçmir
+        period.stepYear(-1)
+        period.chooseYear()
+        assertEquals("2025-01-01" to "2025-12-31", period.from to period.to)
+        assertTrue(period.isYear)
+        period.stepYear(1)
+        period.stepYear(1)
+        assertEquals(2026, period.year)
+        // Təqvim: gələcək gün götürülmür, başlanğıc sondan sonradırsa son da gəlir
+        period.pickFrom("2026-12-01")
+        assertEquals("2025-01-01", period.from)
+        period.pickFrom("2026-03-05")
+        assertEquals("2026-03-05" to "2026-03-05", period.from to period.to)
+        period.pickTo("2026-01-10")
+        assertEquals("2026-01-10" to "2026-01-10", period.from to period.to)
+        // Öz seçimi yeniləmədə qalır
+        period.refresh()
+        assertEquals("2026-01-10" to "2026-01-10", period.from to period.to)
     }
 
     companion object {

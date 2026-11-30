@@ -126,6 +126,8 @@ enum class Period(val title: String) {
     Yesterday("Dünən"),
     Week("Bu həftə"),
     Month("Bu ay"),
+    LastMonth("Keçən ay"),
+    Year("Bu il"),
     Custom("Tarix seç");
 
     /** Bu günə görə aralıq ("yyyy-MM-dd" cütü); Custom üçün bu gün. */
@@ -133,6 +135,8 @@ enum class Period(val title: String) {
         Yesterday -> Dates.shift(today, -1).let { it to it }
         Week -> Dates.weekStart(today) to today
         Month -> Dates.monthStart(today) to today
+        LastMonth -> Dates.shift(Dates.monthStart(today), -1).let { Dates.monthStart(it) to it }
+        Year -> today.take(4) + "-01-01" to today
         Today, Custom -> today to today
     }
 }

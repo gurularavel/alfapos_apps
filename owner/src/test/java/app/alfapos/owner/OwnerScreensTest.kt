@@ -238,6 +238,12 @@ class OwnerScreensTest {
         compose.onNodeWithTag("kpi_orders").assertTextEquals("42")
         listOf("Bu gün", "Hesabatlar", "Anbar", "Bazarlıq", "Ləğvlər", "Fakturalar").forEach { compose.onNodeWithTag("tab_$it").assertIsDisplayed() }
         shot("today")
+        // Saatlar üzrə satış: "keçən həftə" sırası toxunanda gizlənir; ikisi birdən söndürülmür
+        compose.onNodeWithTag("series_last_week").performScrollTo().performClick()
+        compose.onNodeWithTag("series_today").performClick()
+        compose.waitForIdle()
+        shot("today_hourly_toggle")
+        compose.onNodeWithTag("series_last_week").performClick()
         compose.onNodeWithText("Top məhsullar").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Plov").performScrollTo().assertIsDisplayed()
         shot("today_more")
@@ -280,11 +286,17 @@ class OwnerScreensTest {
         // Dünən → yeni sorğu
         compose.onNodeWithText("Dünən").performClick()
         settle { requests.count { it == "GET /dashboard/reports/sales-by-day" } == 2 && !state.busy }
-        // Öz tarixi: iki addımlayıcı, tarix seçicisi yoxdur
+        // Öz tarixi: il + ay çipləri, oxlar və təqvim
         compose.onNodeWithText("Tarix seç").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("from_prev").assertIsDisplayed()
         compose.onNodeWithTag("to_next").assertIsDisplayed()
+        compose.onNodeWithTag("from_calendar").assertIsDisplayed()
+        compose.onNodeWithTag("month_1").performClick()
+        compose.waitForIdle()
+        val period = state.reports.period
+        assertEquals(period.year.toString() + "-01-01", period.from)
+        assertEquals(period.year.toString() + "-01-31", period.to)
         shot("report_custom_dates")
 
         assertTrue(state.back())
