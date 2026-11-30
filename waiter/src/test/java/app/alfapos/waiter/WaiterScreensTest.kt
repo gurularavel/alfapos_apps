@@ -301,6 +301,44 @@ class WaiterScreensTest {
     }
 
     @Test
+    fun menu_lunch_picker_adds_business_lunch() {
+        bootstrap = BOOTSTRAP_LUNCH
+        val state = loggedIn()
+        compose.onNodeWithText("Masa 1").performClick()
+        compose.onNodeWithText("Menyu").performClick()
+        settle { state.screen is WaiterScreen.Menu }
+        // Saat 12:00: günün naharı satışdadır, axşam dəsti (16:00-dan) görünmür
+        compose.onNodeWithTag("lunch_5").assertIsDisplayed()
+        compose.onNodeWithTag("lunch_6").assertDoesNotExist()
+        shot("menu_lunches")
+        compose.onNodeWithTag("lunch_5").performClick()
+        settle { state.lunchPicker != null }
+        compose.onNodeWithTag("lunch_picker").assertIsDisplayed()
+        compose.onNodeWithTag("dish_16").performClick()
+        compose.onNodeWithText("Əlavə et · 12.00 ₼").assertIsDisplayed()
+        shot("menu_lunch_picker")
+        compose.onNodeWithTag("lunch_add").performClick()
+        settle { state.lunchPicker == null }
+        // Kateqoriya seçiləndə lunch bölməsi gizlənir (kassa kimi)
+        compose.onNodeWithText("İsti yeməklər").performClick()
+        compose.onNodeWithTag("lunch_5").assertDoesNotExist()
+        compose.onNodeWithText("Səbət · 1").performClick()
+        settle { state.screen is WaiterScreen.Order }
+        compose.onNodeWithText("Günün naharı").assertIsDisplayed()
+        compose.onNodeWithText("Plov, Çay").assertIsDisplayed()
+        compose.onNodeWithTag("cart_total").assertTextEquals("12.00 ₼")
+        shot("order_cart_lunch")
+
+        compose.onNodeWithTag("send").performClick()
+        settle { sent.isNotEmpty() && state.screen == WaiterScreen.Tables }
+        val line = sent[0]["cart"][0]
+        assertTrue(line["menu_item_id"].isNull)
+        assertEquals(5L, line["business_lunch_id"].long)
+        assertEquals(listOf(16L), line["excluded_item_ids"].items.map { it.long })
+        assertEquals(1L, line["quantity"].long)
+    }
+
+    @Test
     fun send_offline_keeps_cart_and_shows_error() {
         val state = loggedIn()
         compose.onNodeWithText("Masa 1").performClick()
@@ -623,6 +661,16 @@ class WaiterScreensTest {
                {"id":2,"title":"Masa 2","floor":"Zal","seats":4},
                {"id":3,"title":"Masa 3","floor":"Zal","seats":2},
                {"id":4,"title":"Kabinet","floor":"Zal","seats":8}
+             ]}
+        """.trimIndent()
+
+        /** Biznes lunch modulu açıq: 11:30–15:00 günün naharı, 16:00–18:00 axşam dəsti. */
+        val BOOTSTRAP_LUNCH = BOOTSTRAP.trimEnd().removeSuffix("}") + """,
+             "meta":{"modules":["business_lunch"]},
+             "lunches":[
+               {"id":5,"title":"Günün naharı","price":12,"from":"11:30","until":"15:00",
+                "dishes":[{"id":11,"title":"Plov","price":8},{"id":16,"title":"Mərci şorbası","price":3},{"id":15,"title":"Çay","price":2.5}]},
+               {"id":6,"title":"Axşam dəsti","price":20,"from":"16:00","until":"18:00","dishes":[{"id":20,"title":"Kabab","price":10}]}
              ]}
         """.trimIndent()
 

@@ -268,6 +268,89 @@ class OrdersTest {
     }
 
     @Test
+    fun bootstrap_menu_reads_business_lunches() {
+        val menu = WaiterMenu.from(J.parse(BOOTSTRAP_LUNCH))
+        assertEquals(listOf(NAHAR, SEHER, DEST), menu.lunches)
+        // Kassanın onSaleNow-u kimi: from <= saat <= until (sərhədlər daxil), boş sərhəd yoxdur
+        assertEquals(listOf(5L, 7L), menu.lunchesOnSale("12:30").map { it.id })
+        assertEquals(listOf(5L, 7L), menu.lunchesOnSale("15:00").map { it.id })
+        assertEquals(listOf(7L), menu.lunchesOnSale("15:01").map { it.id })
+        assertEquals(listOf(6L, 7L), menu.lunchesOnSale("08:00").map { it.id })
+        // Modul söndürülübsə (kassa: hasModule("business_lunch")) lunch yoxdur
+        assertTrue(WaiterMenu.from(J.parse(BOOTSTRAP_LUNCH.replace("\"business_lunch\"", "\"portions\""))).lunches.isEmpty())
+        assertTrue(WaiterMenu.from(J.parse(BOOTSTRAP)).lunches.isEmpty())
+    }
+
+    @Test
+    fun send_carries_business_lunch_line_like_the_kassa() = runTest {
+        var request: HttpRequestData? = null
+        val orders = WaiterOrders(api { request = it; """{"order":{"id":79}}""" })
+        val cart = WaiterCart()
+        cart.open(3)
+        // Mərci çıxarılıb: qiymət dəyişmir. Eyni dəst eyni tərkiblə bir sətirdə toplanır, başqa tərkib ayrı sətirdir
+        cart.addLunch(NAHAR, excluded = listOf(16))
+        cart.addLunch(NAHAR, excluded = listOf(16))
+        cart.addLunch(NAHAR)
+        cart.add(MenuItem(11, "Plov", 800, 1))
+        assertEquals(listOf(2, 1, 1), cart.lines.map { it.quantity })
+        assertEquals(1200, cart.lines[0].price)
+        assertEquals("Günün naharı", cart.lines[0].name)
+        assertEquals("Plov, Çay", cart.lines[0].subtitle)
+        assertEquals("Plov, Mərci, Çay", cart.lines[1].subtitle)
+        // Menyudakı say: dəstin bütün tərkibləri; lunch içindəki plov məhsulun sayına düşmür
+        assertEquals(3, cart.lunchQuantity(5))
+        assertEquals(1, cart.quantity(11))
+        assertEquals(4400, cart.total)
+        cart.setNotes(cart.lines[1], "Çay sonra")
+        cart.send(orders)
+
+        val lines = body(request!!)["cart"]
+        // Kassanın CartLine.payload()-u (lunch qolu): eyni açarlar və dəyərlər
+        val lunch = lines[0]
+        assertEquals(listOf("menu_item_id", "business_lunch_id", "excluded_item_ids", "is_half", "addon_ids", "quantity"), lunch.keys)
+        assertTrue(lunch["menu_item_id"].isNull)
+        assertEquals(5, lunch["business_lunch_id"].long)
+        assertEquals(listOf(16L), lunch["excluded_item_ids"].items.map { it.long })
+        assertEquals(false, lunch["is_half"].bool)
+        assertEquals(0, lunch["addon_ids"].items.size)
+        assertEquals(2, lunch["quantity"].long)
+        val full = lines[1]
+        assertEquals(listOf("menu_item_id", "business_lunch_id", "excluded_item_ids", "is_half", "addon_ids", "quantity", "notes"), full.keys)
+        assertEquals(0, full["excluded_item_ids"].items.size)
+        assertEquals("Çay sonra", full["notes"].str)
+        assertEquals(11, lines[2]["menu_item_id"].long)
+        assertFalse(lines[2].has("business_lunch_id"))
+    }
+
+    @Test
+    fun duplicate_after_offline_keeps_lunch_lines_added_later() = runTest {
+        var offline = true
+        val engine = MockEngine { _ ->
+            if (offline) throw Exception("connection reset")
+            respond("""{"duplicate":true,"order":{"id":70,"token_no":1}}""", HttpStatusCode.OK, json)
+        }
+        val orders = WaiterOrders(ApiClient("https://alfapos.app", engine))
+        val cart = WaiterCart()
+        cart.open(3)
+        cart.addLunch(NAHAR, excluded = listOf(16))
+
+        assertFailsWith<Offline> { cart.send(orders) }
+        // Xətadan sonra: eyni dəst bir də, başqa tərkibli dəst və plov
+        cart.addLunch(NAHAR, excluded = listOf(16))
+        cart.addLunch(NAHAR)
+        cart.add(MenuItem(11, "Plov", 800, 1))
+        offline = false
+        assertEquals(SentOrder(70, duplicate = true), cart.send(orders))
+
+        // Server yalnız ilk dəsti qəbul edib: qalanlar səbətdə qalır
+        assertEquals(
+            listOf(Triple(5L, listOf(16L), 1), Triple(5L, emptyList(), 1), Triple(null, emptyList(), 1)),
+            cart.lines.map { Triple(it.lunch?.id, it.excluded, it.quantity) },
+        )
+        assertEquals(11L, cart.lines[2].menuItemId)
+    }
+
+    @Test
     fun cart_merges_same_item_and_drops_zero_quantity() {
         val cart = WaiterCart()
         cart.open(3)
@@ -399,6 +482,28 @@ class OrdersTest {
             variants = listOf(Option(201, "Adi", 1000), Option(202, "Böyük", 1600)),
             addons = listOf(Option(301, "Sous", 100), Option(302, "Pendir", 150)),
         )
+
+        val NAHAR = Lunch(
+            5, "Günün naharı", 1200, "12:00", "15:00",
+            listOf(LunchDish(11, "Plov", 800), LunchDish(16, "Mərci", 300), LunchDish(15, "Çay", 250)),
+        )
+        val SEHER = Lunch(6, "Səhər dəsti", 700, "08:00", "11:00", listOf(LunchDish(17, "Omlet", 500), LunchDish(15, "Çay", 250)))
+        val DEST = Lunch(7, "Ailə dəsti", 3000, null, null, listOf(LunchDish(11, "Plov", 800)))
+
+        val BOOTSTRAP_LUNCH = """
+            {"user":{"id":7,"name":"Aysel","scopes":["ORDERS"]},
+             "meta":{"modules":["business_lunch","tables"]},
+             "items":[],"categories":[],"tables":[],
+             "lunches":[
+               {"id":5,"title":"Günün naharı","description":null,"price":12,"from":"12:00","until":"15:00","items":["Plov","Mərci","Çay"],
+                "dishes":[{"id":11,"title":"Plov","price":8,"tax_rate":18,"tax_type":"inclusive"},
+                          {"id":16,"title":"Mərci","price":3,"tax_rate":18,"tax_type":"inclusive"},
+                          {"id":15,"title":"Çay","price":2.5,"tax_rate":0,"tax_type":"exclusive"}]},
+               {"id":6,"title":"Səhər dəsti","price":"7.00","from":"08:00","until":"11:00",
+                "dishes":[{"id":17,"title":"Omlet","price":5},{"id":15,"title":"Çay","price":2.5}]},
+               {"id":7,"title":"Ailə dəsti","price":30,"from":null,"until":null,"dishes":[{"id":11,"title":"Plov","price":8}]}
+             ]}
+        """.trimIndent()
 
         val BOOTSTRAP_OPTIONS = """
             {"user":{"id":7,"name":"Aysel","scopes":["ORDERS"]},

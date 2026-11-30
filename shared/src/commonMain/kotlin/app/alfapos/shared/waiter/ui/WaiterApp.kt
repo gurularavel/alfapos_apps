@@ -77,6 +77,7 @@ import app.alfapos.shared.ui.Palette
 import app.alfapos.shared.ui.PhoneIcon
 import app.alfapos.shared.waiter.Dates
 import app.alfapos.shared.waiter.ItemMove
+import app.alfapos.shared.waiter.Lunch
 import app.alfapos.shared.waiter.MenuItem
 import app.alfapos.shared.waiter.Moved
 import app.alfapos.shared.waiter.OrderDetail
@@ -191,6 +192,9 @@ class WaiterState(
     /** Menyuda açıq seçim pəncərəsi (variant, əlavə, yarım porsiya): "geri" əvvəl onu bağlayır. */
     var picker: MenuItem? by mutableStateOf(null)
 
+    /** Menyuda açıq biznes lunch pəncərəsi (yeməkləri çıxarmaq üçün). */
+    var lunchPicker: Lunch? by mutableStateOf(null)
+
     /** Məhsul köçürmə rejimi (Masalar ekranında hədəf masaya toxunulur). */
     var moving: ItemMove? by mutableStateOf(null)
         private set
@@ -262,6 +266,7 @@ class WaiterState(
         cart.clear()
         clearModes()
         picker = null
+        lunchPicker = null
         leaving = false
         detail = null
         reservationDraft = null
@@ -388,13 +393,14 @@ class WaiterState(
 
     fun backToOrder() {
         picker = null
+        lunchPicker = null
         val table = (screen as? WaiterScreen.Menu)?.table ?: return
         screen = WaiterScreen.Order(table)
     }
 
     /** Sistemin "geri" düyməsi: menyu → hesab → masalar. Göndərilməmiş səbət varsa əvvəl soruşulur. */
     fun back(): Boolean = when (screen) {
-        is WaiterScreen.Menu -> { if (picker != null) picker = null else backToOrder(); true }
+        is WaiterScreen.Menu -> { if (picker != null || lunchPicker != null) { picker = null; lunchPicker = null } else backToOrder(); true }
         is WaiterScreen.Order -> {
             if (cart.lines.isNotEmpty()) leaving = true else toTables()
             true

@@ -57,12 +57,15 @@ import app.alfapos.shared.ui.PhoneHeader
 import app.alfapos.shared.ui.PrimaryButton
 import app.alfapos.shared.ui.SecondaryButton
 import app.alfapos.shared.ui.money
+import app.alfapos.shared.waiter.Dates
+import app.alfapos.shared.waiter.Lunch
 import app.alfapos.shared.waiter.MenuItem
 import app.alfapos.shared.waiter.Option
 import app.alfapos.shared.waiter.TableCard
 
 /**
  * Menyu (kassanın PhoneMenu-su): axtarış, kateqoriya düymələri, məhsul sətirləri (− say +).
+ * "Hamısı" seçilib axtarış boşdursa yuxarıda bu saatda satılan biznes lunch dəstləri (kassa kimi).
  * Aşağıdakı zolaq səbətə (masanın hesabına) qaytarır.
  */
 @Composable
@@ -73,6 +76,7 @@ fun MenuScreen(state: WaiterState, table: TableCard) {
     val items = menu.items
         .filter { search.isEmpty() || it.name.contains(search, ignoreCase = true) }
         .filter { search.isNotEmpty() || state.menuCategory == null || it.categoryId == state.menuCategory }
+    val lunches = if (state.menuCategory == null && search.isEmpty()) menu.lunchesOnSale(Dates.time()) else emptyList()
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().background(Palette.Page).systemBarsPadding()) {
@@ -103,7 +107,10 @@ fun MenuScreen(state: WaiterState, table: TableCard) {
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                if (items.isEmpty()) item { Text("Məhsul tapılmadı.", color = Palette.Zinc500, modifier = Modifier.padding(16.dp)) }
+                if (items.isEmpty() && lunches.isEmpty()) item { Text("Məhsul tapılmadı.", color = Palette.Zinc500, modifier = Modifier.padding(16.dp)) }
+                items(lunches, key = { "l${it.id}" }) { lunch ->
+                    LunchRow(lunch, cart.lunchQuantity(lunch.id)) { state.lunchPicker = lunch }
+                }
                 items(items, key = { it.id }) { item ->
                     val count = cart.quantity(item.id)
                     // − yalnız seçimsiz məhsulun qeydsiz tək sətrində: qalanları səbətdə dəyişilir
@@ -123,6 +130,12 @@ fun MenuScreen(state: WaiterState, table: TableCard) {
                     Text("Səbət · ${cart.count}", color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
                     Text(money(cart.total), color = Color.White, fontSize = 18.sp, fontWeight = FontWeight.Black)
                 }
+            }
+        }
+        state.lunchPicker?.let { lunch ->
+            LunchPicker(lunch, onClose = { state.lunchPicker = null }) { excluded ->
+                cart.addLunch(lunch, excluded)
+                state.lunchPicker = null
             }
         }
         state.picker?.let { item ->
@@ -213,6 +226,73 @@ private fun ItemPicker(
                 }
             }
         }
+    }
+}
+
+/**
+ * Biznes lunch (kassanın LunchPicker-i, telefonda aşağıdan açılan vərəq): müştərinin istəmədiyi yeməyin işarəsi
+ * götürülür, qiymət dəyişmir. Bütün yeməklər çıxarılsa əlavə etmək olmur.
+ */
+@Composable
+private fun LunchPicker(lunch: Lunch, onClose: () -> Unit, onAdd: (excluded: List<Long>) -> Unit) {
+    val excluded = remember(lunch.id) { mutableStateListOf<Long>() }
+
+    Box(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.45f)).clickable(interactionSource = null, indication = null, onClick = onClose),
+        contentAlignment = Alignment.BottomCenter,
+    ) {
+        Column(
+            Modifier.fillMaxWidth().heightIn(max = 640.dp).clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)).background(Color.White)
+                .clickable(interactionSource = null, indication = null) {}.systemBarsPadding().testTag("lunch_picker"),
+        ) {
+            Text(
+                lunch.name, fontSize = 20.sp, fontWeight = FontWeight.Black, color = Palette.Ink, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 4.dp),
+            )
+            Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = 18.dp)) {
+                Text("Müştəri istəmədiyi yeməyi çıxarın (qiymət dəyişmir).", color = Palette.Zinc500, fontSize = 15.sp, modifier = Modifier.padding(bottom = 8.dp))
+                lunch.dishes.forEach { dish ->
+                    val on = dish.id !in excluded
+                    val toggle = { if (on) excluded.add(dish.id) else excluded.remove(dish.id) }
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(10.dp)).clickable { toggle() }.testTag("dish_${dish.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = on, onCheckedChange = { toggle() })
+                        Text(dish.name, Modifier.weight(1f), fontSize = 17.sp, color = if (on) Palette.Ink else Palette.Zinc400)
+                    }
+                }
+            }
+            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SecondaryButton("Bağla", Modifier.weight(1f), onClick = onClose)
+                PrimaryButton("Əlavə et · ${money(lunch.price)}", Modifier.weight(2f).testTag("lunch_add"), enabled = excluded.size < lunch.dishes.size) {
+                    onAdd(excluded.toList())
+                }
+            }
+        }
+    }
+}
+
+/** Biznes lunch sətri: tərkibi və dəstin qiyməti; toxunanda seçim pəncərəsi açılır. */
+@Composable
+private fun LunchRow(lunch: Lunch, count: Int, onOpen: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 64.dp).clip(RoundedCornerShape(12.dp)).background(Color.White)
+            .border(if (count > 0) 2.dp else 1.dp, if (count > 0) Palette.Brand500 else Palette.Zinc200, RoundedCornerShape(12.dp))
+            .clickable(onClick = onOpen).padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp).testTag("lunch_${lunch.id}"),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "Biznes lunch", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Palette.Brand700,
+                modifier = Modifier.clip(RoundedCornerShape(6.dp)).background(Palette.Brand50).padding(horizontal = 6.dp, vertical = 1.dp),
+            )
+            Text(lunch.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = Palette.Ink)
+            Text(lunch.dishes.joinToString(", ") { it.name }, fontSize = 13.sp, color = Palette.Zinc500, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(money(lunch.price), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Palette.Brand700)
+        }
+        if (count > 0) Text("$count", fontSize = 19.sp, fontWeight = FontWeight.Black, color = Palette.Brand700, textAlign = TextAlign.Center, modifier = Modifier.widthIn(min = 36.dp))
+        QtyButton(Icons.Filled.Add, "Əlavə et", onClick = onOpen)
     }
 }
 

@@ -43,18 +43,35 @@ data class MenuItem(
 
 data class MenuCategory(val id: Long, val name: String)
 
+/** Biznes lunch dəstinin yeməyi (bootstrap `lunches.*.dishes`): qiymət yalnız məlumat üçündür. */
+data class LunchDish(val id: Long, val name: String, val price: Long)
+
+/**
+ * Biznes lunch dəsti (bootstrap `lunches`, kassanın Lunch-u). Server yalnız bu gün təklif olunan, açıq dəstləri verir
+ * (BusinessLunch::isOfferedOn); satış saatı (`from`/`until`, "HH:mm") telefonda yoxlanır, kassanın onSaleNow-u kimi.
+ */
+data class Lunch(val id: Long, val name: String, val price: Long, val from: String?, val until: String?, val dishes: List<LunchDish>) {
+    /** `time` — "HH:mm"; sərhədlər daxildir, boş sərhəd məhdudiyyət deyil. */
+    fun onSaleAt(time: String): Boolean = (from.isNullOrEmpty() || from <= time) && (until.isNullOrEmpty() || time <= until)
+}
+
 /** Zalın masası (bootstrap `tables`): `zone` — mərtəbə / zal. */
 data class DiningTable(val id: Long, val name: String, val zone: String?, val seats: Int)
 
 /**
  * Daxil olandan sonra `native/bootstrap` cavabından ofisiantın menyusu (kassanın PosData-sı kimi).
- * Gizlədilmiş və çəki ilə satılan məhsullar göstərilmir: telefonda tərəzi yoxdur. Biznes lunch (`lunches`) hələ yoxdur.
+ * Gizlədilmiş və çəki ilə satılan məhsullar göstərilmir: telefonda tərəzi yoxdur. Biznes lunch dəstləri (`lunches`)
+ * yalnız "business_lunch" modulu açıq olanda oxunur (kassanın hasModule yoxlaması).
  */
 class WaiterMenu(
     val items: List<MenuItem>, val categories: List<MenuCategory>, val tables: List<DiningTable>,
     /** Zalda abunə haqqı aktivdir (bootstrap `hourly` doludur, PosController: hourlyBillingActive). */
     val hourlyActive: Boolean = false,
+    val lunches: List<Lunch> = emptyList(),
 ) {
+    /** Bu saatda ("HH:mm") satılan dəstlər. */
+    fun lunchesOnSale(time: String): List<Lunch> = lunches.filter { it.onSaleAt(time) }
+
     companion object {
         val EMPTY = WaiterMenu(emptyList(), emptyList(), emptyList())
 
@@ -74,6 +91,12 @@ class WaiterMenu(
                 DiningTable(it["id"].long, it["title"].str.orEmpty(), it["floor"].str, maxOf(1, it["seats"].long.toInt()))
             },
             hourlyActive = !bootstrap["hourly"].isNull,
+            lunches = if (bootstrap["meta"]["modules"].items.none { it.str == "business_lunch" }) emptyList() else bootstrap["lunches"].items.map { l ->
+                Lunch(
+                    l["id"].long, l["title"].str.orEmpty(), l["price"].cents, l["from"].str, l["until"].str,
+                    l["dishes"].items.map { LunchDish(it["id"].long, it["title"].str.orEmpty(), it["price"].cents) },
+                )
+            },
         )
     }
 }
@@ -109,32 +132,51 @@ data class Seating(val hourly: Boolean, val guestCount: Int?) {
 /**
  * Səbətin sətri. Serverə kassanın CartLine.payload()-u ilə eyni sahələr gedir: `menu_item_id`, `quantity`, `is_half`,
  * `addon_ids`, `variant_id`, `notes`. `name` və `price` (bir ədədin qiyməti) yalnız ekran üçündür: qiyməti server hesablayır.
+ * Biznes lunch sətrində `menuItemId` null-dur, `lunch` və çıxarılan yeməklər (`excluded`) gedir; qiymət dəstin qiymətidir.
  */
 data class CartLine(
-    val menuItemId: Long, val name: String, val quantity: Int, val price: Long, val notes: String,
+    val menuItemId: Long?, val name: String, val quantity: Int, val price: Long, val notes: String,
     val variant: Option? = null, val addons: List<Option> = emptyList(), val half: Boolean = false,
+    val lunch: Lunch? = null, val excluded: List<Long> = emptyList(),
 ) {
     val total: Long get() = price * quantity
 
-    /** Variant, yarım porsiya, əlavələr (kassanın CartLine.subtitle-ı). */
+    /** Variant, yarım porsiya, əlavələr; lunch-da qalan yeməklər (kassanın CartLine.subtitle-ı). */
     val subtitle: String?
-        get() = buildList {
+        get() = if (lunch != null) lunch.dishes.filter { it.id !in excluded }.joinToString(", ") { it.name } else buildList {
             variant?.let { add(it.name) }
             if (half) add("Yarım porsiya")
             addons.forEach { add("+ ${it.name}") }
         }.takeIf { it.isNotEmpty() }?.joinToString(", ")
 
-    /** pos.js add açarı: eyni seçim və eyni qeyd bir sətirdə toplanır. */
-    fun sameAs(other: CartLine): Boolean = menuItemId == other.menuItemId && notes == other.notes && variant?.id == other.variant?.id &&
-        half == other.half && addons.map { it.id }.sorted() == other.addons.map { it.id }.sorted()
+    /** pos.js add açarı: eyni seçim və eyni qeyd bir sətirdə toplanır (lunch: eyni dəst, eyni çıxarılan yeməklər). */
+    fun sameAs(other: CartLine): Boolean {
+        if (notes != other.notes || (lunch == null) != (other.lunch == null)) return false
+        if (lunch != null) return lunch.id == other.lunch!!.id && excluded.sorted() == other.excluded.sorted()
+        return menuItemId == other.menuItemId && variant?.id == other.variant?.id &&
+            half == other.half && addons.map { it.id }.sorted() == other.addons.map { it.id }.sorted()
+    }
 
-    fun payload(): Map<String, Any?> = buildMap {
-        put("menu_item_id", menuItemId)
-        put("quantity", quantity)
-        put("is_half", half)
-        put("addon_ids", addons.map { it.id })
-        variant?.let { put("variant_id", it.id) }
-        if (notes.isNotBlank()) put("notes", notes.trim())
+    fun payload(): Map<String, Any?> = if (lunch != null) {
+        // Kassanın lunch qolu ilə eyni açarlar və sıra
+        buildMap {
+            put("menu_item_id", null)
+            put("business_lunch_id", lunch.id)
+            put("excluded_item_ids", excluded)
+            put("is_half", false)
+            put("addon_ids", emptyList<Long>())
+            put("quantity", quantity)
+            if (notes.isNotBlank()) put("notes", notes.trim())
+        }
+    } else {
+        buildMap {
+            put("menu_item_id", menuItemId)
+            put("quantity", quantity)
+            put("is_half", half)
+            put("addon_ids", addons.map { it.id })
+            variant?.let { put("variant_id", it.id) }
+            if (notes.isNotBlank()) put("notes", notes.trim())
+        }
     }
 }
 
@@ -457,7 +499,22 @@ class WaiterCart {
         else lines += line
     }
 
-    fun quantity(menuItemId: Long): Int = lines.filter { it.menuItemId == menuItemId }.sumOf { it.quantity }
+    /**
+     * Kassanın Kassa.addLunch-ı: dəst bir ədəd əlavə olunur, eyni tərkib bir sətirdə toplanır.
+     * `excluded` — müştərinin istəmədiyi yeməklər (qiymət dəyişmir); hamısı çıxarıla bilməz.
+     */
+    fun addLunch(lunch: Lunch, excluded: List<Long> = emptyList()) {
+        val dropped = excluded.filter { id -> lunch.dishes.any { it.id == id } }.distinct()
+        if (dropped.size >= lunch.dishes.size) return
+        val line = CartLine(null, lunch.name, 1, lunch.price, "", lunch = lunch, excluded = dropped)
+        val index = lines.indexOfFirst { it.sameAs(line) }
+        if (index >= 0) lines[index] = lines[index].copy(quantity = minOf(lines[index].quantity + 1, 999))
+        else lines += line
+    }
+
+    fun quantity(menuItemId: Long): Int = lines.filter { it.lunch == null && it.menuItemId == menuItemId }.sumOf { it.quantity }
+
+    fun lunchQuantity(lunchId: Long): Int = lines.filter { it.lunch?.id == lunchId }.sumOf { it.quantity }
 
     fun setQuantity(line: CartLine, quantity: Int) {
         val index = lines.indexOf(line)

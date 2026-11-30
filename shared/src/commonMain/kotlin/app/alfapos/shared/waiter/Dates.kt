@@ -23,6 +23,12 @@ object Dates {
         return day(days) to "${two(hour)}:00"
     }
 
+    /** İndiki saat "HH:mm" (telefonun yerli vaxtı): biznes lunch satış saatı üçün. */
+    fun time(now: Long = nowMillis(), offset: (Long) -> Int = ::utcOffsetMinutes): String {
+        val minutes = (now + offset(now) * 60_000L).mod(DAY_MS) / 60_000L
+        return "${two(minutes / 60)}:${two(minutes % 60)}"
+    }
+
     /** Çekdəki an: "27.11.2026 14:05" (telefonun yerli vaxtı). */
     fun stamp(now: Long = nowMillis(), offset: (Long) -> Int = ::utcOffsetMinutes): String {
         val local = now + offset(now) * 60_000L
