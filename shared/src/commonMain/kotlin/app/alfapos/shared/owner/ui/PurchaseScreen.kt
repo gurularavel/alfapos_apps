@@ -49,7 +49,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.alfapos.shared.owner.DraftLine
+import app.alfapos.shared.net.ApiError
 import app.alfapos.shared.owner.DraftStore
+import app.alfapos.shared.owner.PendingSend
 import app.alfapos.shared.owner.PurchaseApi
 import app.alfapos.shared.owner.PurchaseDraft
 import app.alfapos.shared.owner.PurchaseForm
@@ -67,6 +69,9 @@ import app.alfapos.shared.ui.PrimaryButton
 import app.alfapos.shared.ui.SecondaryButton
 import app.alfapos.shared.ui.money
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /** Manatla pul (serverin ondalık məbləği): 45.6 → "45.60 ₼". */
@@ -77,6 +82,9 @@ internal fun cash(value: Double): String = money((value * 100).roundToLong())
  * ([DraftStore]), açar yazılana qədər dəyişmir: cavab gəlməsə təkrar göndəriş ikinci bazarlıq yaratmır.
  */
 class PurchaseModel(private val owner: OwnerState) {
+    /** Göndəriş ekranın deyil, modelin scope-undadır: tab dəyişəndə ləğv olunmur (cavab itsə də nəticə bilinməlidir). */
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
     private val api = PurchaseApi(owner.api)
     private val drafts = DraftStore(owner.api.sessionStore)
 
@@ -108,20 +116,22 @@ class PurchaseModel(private val owner: OwnerState) {
         draft = drafts.load(ownerId)
     }
 
-    /** Göndəriş gedəndə səbət dəyişmir: yazılan şey ilə qalan şey fərqlənməsin. */
+    /** Göndəriş gedəndə və nəticəsi bilinməyəndə səbət dəyişmir: yazılan şey ilə qalan şey fərqlənməsin. */
+    val locked: Boolean get() = submitting || draft.pending
+
     fun add(line: DraftLine) {
-        if (submitting) return
+        if (locked) return
         notice = null
         change(draft.copy(lines = draft.lines + line))
     }
 
     fun update(index: Int, quantity: Double, price: Double) {
-        if (submitting || index !in draft.lines.indices) return
+        if (locked || index !in draft.lines.indices) return
         change(draft.copy(lines = draft.lines.mapIndexed { i, line -> if (i == index) line.copy(quantity = quantity, price = price) else line }))
     }
 
     fun remove(index: Int) {
-        if (submitting || index !in draft.lines.indices) return
+        if (locked || index !in draft.lines.indices) return
         change(draft.copy(lines = draft.lines.filterIndexed { i, _ -> i != index }))
     }
 
@@ -136,33 +146,71 @@ class PurchaseModel(private val owner: OwnerState) {
     var creating: Boolean by mutableStateOf(false)
     var saving: Boolean by mutableStateOf(false)
 
+    /** "Səbəti boşalt" təsdiq vərəqi. */
+    var discarding: Boolean by mutableStateOf(false)
+
     /** Açıq vərəq varsa bağlayır və true qaytarır. */
     fun closeSheet(): Boolean {
-        val open = picked != null || editing != null || creating || saving
+        val open = picked != null || editing != null || creating || saving || discarding
         picked = null
         editing = null
         creating = false
         saving = false
+        discarding = false
         return open
     }
 
+    /** UI üçün: göndəriş modelin scope-unda gedir. */
+    fun send(accountId: Long?, supplierId: Long?, notes: String) {
+        scope.launch { submit(accountId, supplierId, notes) }
+    }
+
+    /** "Yenidən göndər": eyni açar, eyni sətirlər, əvvəlki ödəniş seçimi. */
+    fun resend() {
+        val again = draft.sent ?: return
+        send(again.accountId, again.supplierId, again.notes)
+    }
+
+    /** "Səbəti boşalt": səbət və açar silinir, yeni açar yaranır (əvvəlki göndəriş yazılıbsa Son bazarlıqlarda görünür). */
+    fun discard() {
+        if (submitting) return
+        discarding = false
+        notice = null
+        draft = drafts.clear()
+    }
+
     /**
-     * Səbəti yazır: [accountId] ilə balansdan, yoxdursa nisyə ([supplierId]). Uğurda səbət təmizlənir (yeni açarla),
-     * forma (son bazarlıqlar, balanslar) yenilənir. Xətada səbət və açar qalır. İkinci toxunuş gedişdə nəzərə alınmır.
+     * Səbəti yazır: [accountId] ilə balansdan, yoxdursa nisyə ([supplierId]). Göndərişdən ƏVVƏL səbət "nəticəsi bilinmir"
+     * kimi diskə yazılır. Dəqiq cavabda: uğurda səbət təmizlənir (yeni açarla), forma yenilənir; 4xx rədd cavabında
+     * (409 istisna) səbət və açar qalır, redaktə yenidən açılır. Offline, vaxt bitməsi, 5xx, ləğv və sessiyanın
+     * bitməsində səbət "nəticəsi bilinmir" qalır: yalnız eyni açarla təkrar göndərilə bilər. İkinci toxunuş gedişdə nəzərə alınmır.
      */
     suspend fun submit(accountId: Long?, supplierId: Long?, notes: String) {
-        val sending = draft
-        if (sending.lines.isEmpty() || submitting) return
+        if (draft.lines.isEmpty() || submitting) return
         submitting = true
         notice = null
+        change(draft.copy(sent = PendingSend(accountId, supplierId, notes)))
+        val sending = draft
+        var rejected = false
         try {
-            val result = owner.guarded { api.submit(sending, accountId, supplierId, notes) } ?: return
+            val result = owner.guarded {
+                try {
+                    api.submit(sending, accountId, supplierId, notes)
+                } catch (e: ApiError) {
+                    // 409 (açar başqa tərkiblə işlənib) qeyri-müəyyəndir: səbət qalır, istifadəçi "Səbəti boşalt" edir
+                    if (e.status in 400..499 && e.status != 409 && e.status != 408) rejected = true
+                    throw e
+                }
+            }
+            if (result == null) {
+                if (rejected) change(draft.copy(sent = null))
+                return
+            }
             notice = when (result) {
                 is PurchaseResult.Saved -> "Bazarlıq yazıldı: ${cash(result.total)}"
                 PurchaseResult.Queued -> "Kassaya göndərildi — kassa açıq olanda yazılacaq"
             }
-            // Yalnız göndərilən şey qalıbsa təmizlənir
-            if (draft == sending) draft = drafts.clear()
+            draft = drafts.clear()
             load()
         } finally {
             submitting = false
@@ -212,15 +260,15 @@ fun PurchaseScreen(state: OwnerState) {
                             placeholder = { Text("Mal axtar") }, singleLine = true, shape = RoundedCornerShape(12.dp),
                             leadingIcon = { Icon(Icons.Filled.Search, null, tint = Palette.Zinc500) }, colors = fieldColors(),
                         )
-                        SecondaryButton("Yeni mal", Modifier.testTag("purchase_new"), icon = Icons.Filled.Add, enabled = !model.submitting) { if (!model.submitting) model.creating = true }
+                        SecondaryButton("Yeni mal", Modifier.testTag("purchase_new"), icon = Icons.Filled.Add, enabled = !model.locked) { if (!model.locked) model.creating = true }
                     }
                 }
                 if (lines.isNotEmpty()) {
                     item { SectionTitle("Səbət") }
-                    itemsIndexed(lines) { index, line -> BasketCard(line, form, index, onEdit = { if (!model.submitting) model.editing = index }, onRemove = { model.remove(index) }) }
+                    itemsIndexed(lines) { index, line -> BasketCard(line, form, index, onEdit = { if (!model.locked) model.editing = index }, onRemove = { model.remove(index) }) }
                 }
                 item { SectionTitle("Mallar") }
-                items(shown, key = { it.id }) { item -> ItemRow(item) { if (!model.submitting) model.picked = item } }
+                items(shown, key = { it.id }) { item -> ItemRow(item) { if (!model.locked) model.picked = item } }
                 if (shown.isEmpty()) item { Empty(if (query.isEmpty()) "Mal siyahısı boşdur. \"Yeni mal\" ilə əlavə edin." else "Mal tapılmadı. \"Yeni mal\" ilə əlavə edin.") }
                 if (lines.isEmpty() && form.recent.isNotEmpty()) {
                     item { SectionTitle("Son bazarlıqlar") }
@@ -236,12 +284,28 @@ fun PurchaseScreen(state: OwnerState) {
                 }
             }
             if (lines.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Cəmi", fontSize = 13.sp, color = Palette.Zinc500)
-                        Text(cash(model.draft.total), Modifier.testTag("purchase_total"), fontSize = 22.sp, fontWeight = FontWeight.Black, color = Palette.Ink)
+                Column(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (model.draft.pending) {
+                        Text(
+                            "Əvvəlki göndərmənin nəticəsi bilinmir. Eyni bazarlığı yenidən göndərin — iki dəfə yazılmayacaq.",
+                            Modifier.testTag("purchase_pending_note"), fontSize = 14.sp, color = Palette.Red600,
+                        )
                     }
-                    PrimaryButton("Yaz", Modifier.testTag("purchase_save"), enabled = !model.submitting && !state.busy) { model.saving = true }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Cəmi", fontSize = 13.sp, color = Palette.Zinc500)
+                            Text(cash(model.draft.total), Modifier.testTag("purchase_total"), fontSize = 22.sp, fontWeight = FontWeight.Black, color = Palette.Ink)
+                        }
+                        if (!model.draft.pending) {
+                            PrimaryButton("Yaz", Modifier.testTag("purchase_save"), enabled = !model.submitting && !state.busy) { model.saving = true }
+                        }
+                    }
+                    if (model.draft.pending) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SecondaryButton("Səbəti boşalt", Modifier.weight(1f).testTag("purchase_discard"), enabled = !model.submitting) { model.discarding = true }
+                            PrimaryButton("Yenidən göndər", Modifier.weight(1f).testTag("purchase_resend"), enabled = !model.submitting && !state.busy) { model.resend() }
+                        }
+                    }
                 }
             }
         }
@@ -279,7 +343,12 @@ fun PurchaseScreen(state: OwnerState) {
             if (model.saving) {
                 SaveDialog(form, model.draft.total, onDismiss = { model.saving = false }) { accountId, supplierId, notes ->
                     model.saving = false
-                    scope.launch { model.submit(accountId, supplierId, notes) }
+                    model.send(accountId, supplierId, notes)
+                }
+            }
+            if (model.discarding) {
+                Sheet("Səbət silinsin?", "Sil", true, "discard_confirm", onDismiss = { model.discarding = false }, onConfirm = { model.discard() }) {
+                    Text("Səbət silinsin? Əvvəlki göndərmə yazılıbsa, Son bazarlıqlarda görünəcək.", fontSize = 16.sp, color = Palette.Ink)
                 }
             }
         }

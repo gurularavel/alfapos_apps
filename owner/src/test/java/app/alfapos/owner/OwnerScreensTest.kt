@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.After
@@ -84,6 +85,8 @@ class OwnerScreensTest {
     @Volatile private var expired = false
     @Volatile private var wrongPassword = false
     @Volatile private var purchaseFails = false
+    @Volatile private var purchaseOffline = false
+    @Volatile private var purchaseConflict = false
     @Volatile private var loginId = 3
     @Volatile private var purchaseGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     private val purchaseBodies = java.util.Collections.synchronizedList(mutableListOf<String>())
@@ -115,7 +118,10 @@ class OwnerScreensTest {
             "/native/owner/purchases" -> {
                 purchaseBodies += (request.body as TextContent).text
                 purchaseGate?.await()
-                if (purchaseFails) {
+                if (purchaseOffline) throw java.io.IOException("şəbəkə yoxdur")
+                if (purchaseConflict) {
+                    respond("""{"code":"key_reused","message":"Bu səbət əvvəl başqa tərkiblə yazılıb. Son bazarlıqları yoxlayın."}""", HttpStatusCode.Conflict, json)
+                } else if (purchaseFails) {
                     respond("""{"message":"x","errors":{"account_id":["Hansı balansdan ödənildiyini seçin."]}}""", HttpStatusCode.UnprocessableEntity, json)
                 } else {
                     respond("""{"status":"saved","id":9,"total":45.6}""", HttpStatusCode.OK, json)
@@ -422,11 +428,88 @@ class OwnerScreensTest {
         assertEquals(key, state.purchase.draft.key)
         assertEquals(null, state.purchase.notice)
         assertTrue(session.get("purchase_draft")!!.contains(key))
+        // 422 dəqiq rəddir: səbət "nəticəsi bilinmir" deyil, redaktə açıqdır
+        assertFalse(state.purchase.draft.pending)
+        state.purchase.add(DraftLine(null, "Limon", "kg", 1.0, 4.0))
+        assertEquals(2, state.purchase.draft.lines.size)
+        state.purchase.remove(1)
         // Təkrar cəhd eyni açarla gedir
         purchaseFails = false
         runBlocking { state.purchase.submit(1, null, "") }
         assertEquals(2, purchaseBodies.count { it.contains("\"key\":\"$key\"") })
         assertTrue(state.purchase.draft.lines.isEmpty())
+    }
+
+    /** Cavabı itən göndəriş: səbət "nəticəsi bilinmir" qalır. */
+    private fun offlineSubmit(state: OwnerState) {
+        open("Bazarlıq")
+        settle { state.purchase.form != null }
+        state.purchase.add(DraftLine(5, "Un", "kg", 2.0, 22.8))
+        purchaseOffline = true
+        runBlocking { state.purchase.submit(1, null, "Qeyd") }
+        purchaseOffline = false
+    }
+
+    @Test
+    fun offline_submit_stays_pending_and_resend_uses_the_same_key() {
+        val state = loggedIn()
+        offlineSubmit(state)
+        val key = state.purchase.draft.key
+        assertTrue(state.purchase.draft.pending)
+        assertTrue(state.error!!.isNotBlank())
+        assertTrue(session.get("purchase_draft")!!.contains("\"pending\""))
+        // Redaktə bağlıdır
+        state.purchase.add(DraftLine(null, "Limon", "kg", 1.0, 4.0))
+        state.purchase.update(0, 9.0, 9.0)
+        state.purchase.remove(0)
+        assertEquals(listOf(DraftLine(5, "Un", "kg", 2.0, 22.8)), state.purchase.draft.lines)
+        compose.onNodeWithTag("purchase_pending_note").assertIsDisplayed()
+        compose.onNodeWithTag("purchase_save").assertDoesNotExist()
+        shot("purchase_pending")
+
+        compose.onNodeWithTag("purchase_resend").performClick()
+        settle { !state.purchase.submitting && !state.purchase.draft.pending }
+        assertTrue(state.purchase.draft.lines.isEmpty())
+        assertNotEquals(key, state.purchase.draft.key)
+        assertEquals(null, session.get("purchase_draft"))
+        assertEquals(2, purchaseBodies.size)
+        assertEquals(purchaseBodies[0], purchaseBodies[1])
+        assertTrue(purchaseBodies[1].contains("\"key\":\"$key\"") && purchaseBodies[1].contains("\"account_id\":1") && purchaseBodies[1].contains("Qeyd"))
+    }
+
+    @Test
+    fun pending_draft_survives_a_restart() {
+        val state = loggedIn()
+        offlineSubmit(state)
+        val again = newState().purchase.draft
+        assertEquals(state.purchase.draft, again)
+        assertTrue(again.pending)
+    }
+
+    @Test
+    fun discarding_a_pending_basket_gives_a_new_key() {
+        val state = loggedIn()
+        offlineSubmit(state)
+        val key = state.purchase.draft.key
+        compose.onNodeWithTag("purchase_discard").performClick()
+        compose.onNodeWithTag("discard_confirm").performClick()
+        settle { state.purchase.draft.lines.isEmpty() }
+        assertFalse(state.purchase.draft.pending)
+        assertNotEquals(key, state.purchase.draft.key)
+        assertEquals(null, session.get("purchase_draft"))
+    }
+
+    @Test
+    fun key_conflict_shows_the_server_message_and_stays_pending() {
+        val state = loggedIn()
+        open("Bazarlıq")
+        settle { state.purchase.form != null }
+        state.purchase.add(DraftLine(5, "Un", "kg", 2.0, 22.8))
+        purchaseConflict = true
+        runBlocking { state.purchase.submit(1, null, "") }
+        assertEquals("Bu səbət əvvəl başqa tərkiblə yazılıb. Son bazarlıqları yoxlayın.", state.error)
+        assertTrue(state.purchase.draft.pending)
+        assertEquals(1, state.purchase.draft.lines.size)
     }
 
     private fun signInAgain(state: OwnerState) {

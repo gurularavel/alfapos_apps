@@ -35,9 +35,16 @@ data class DraftLine(val itemId: Long?, val name: String, val unit: String, val 
     val total: Double get() = round2(quantity * price)
 }
 
-/** Yazılmamış bazarlıq: [key] eyni bazarlığın təkrar göndərişini serverdə tanıdır (yazılandan sonra yenilənir). */
-data class PurchaseDraft(val key: String, val lines: List<DraftLine>) {
+/** Göndərilmiş bazarlığın ödəniş seçimi: təkrar göndəriş eyni seçimlə gedir (başqa balansla eyni açar serverdə 409 verir). */
+data class PendingSend(val accountId: Long?, val supplierId: Long?, val notes: String)
+
+/**
+ * Yazılmamış bazarlıq: [key] eyni bazarlığın təkrar göndərişini serverdə tanıdır (yazılandan sonra yenilənir).
+ * [sent] doludursa göndəriş başlayıb, nəticəsi bilinmir ([pending]): səbət dəyişmir, yalnız eyni açarla təkrar göndərilir.
+ */
+data class PurchaseDraft(val key: String, val lines: List<DraftLine>, val sent: PendingSend? = null) {
     val total: Double get() = round2(lines.sumOf { it.total })
+    val pending: Boolean get() = sent != null
 }
 
 sealed interface PurchaseResult {
@@ -121,11 +128,13 @@ class DraftStore(private val store: KeyValueStore?) {
             val json = J.parse(saved)
             if (json["owner"].long != ownerId) return clear()
             val key = json["key"].str?.takeIf { it.length >= 8 } ?: return fresh()
+            val pending = json["pending"]
             PurchaseDraft(
                 key,
                 json["lines"].items.map {
                     DraftLine(it["item_id"].longOrNull, it["name"].str.orEmpty(), it["unit"].str.orEmpty(), it["quantity"].double, it["price"].double)
                 },
+                if (pending.isNull) null else PendingSend(pending["account"].longOrNull, pending["supplier"].longOrNull, pending["notes"].str.orEmpty()),
             )
         } catch (e: Exception) {
             fresh()
@@ -139,6 +148,7 @@ class DraftStore(private val store: KeyValueStore?) {
                 mapOf(
                     "owner" to ownerId,
                     "key" to draft.key,
+                    "pending" to draft.sent?.let { mapOf("account" to it.accountId, "supplier" to it.supplierId, "notes" to it.notes) },
                     "lines" to draft.lines.map {
                         mapOf("item_id" to it.itemId, "name" to it.name, "unit" to it.unit, "quantity" to it.quantity, "price" to it.price)
                     },
