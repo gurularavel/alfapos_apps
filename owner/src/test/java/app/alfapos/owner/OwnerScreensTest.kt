@@ -1,5 +1,8 @@
 package app.alfapos.owner
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
@@ -21,6 +24,7 @@ import app.alfapos.shared.owner.ui.OwnerScreen
 import app.alfapos.shared.owner.ui.OwnerState
 import app.alfapos.shared.owner.ui.OwnerTab
 import app.alfapos.shared.store.MemoryStore
+import app.alfapos.shared.update.AppUpdates
 import com.github.takahirom.roborazzi.captureRoboImage
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
@@ -141,6 +145,34 @@ class OwnerScreensTest {
     private fun shot(name: String) {
         compose.waitForIdle()
         compose.onRoot().captureRoboImage("src/test/screenshots/$name.png")
+    }
+
+    private class FakeUpdates(override val version: String = "1.1.0") : AppUpdates {
+        override var checking by mutableStateOf(false)
+        var calls = 0
+
+        override fun checkNow() {
+            calls++
+        }
+    }
+
+    @Test
+    fun today_bottom_line_checks_for_updates() {
+        val state = loggedIn()
+        val updates = FakeUpdates()
+        state.updates = updates
+        compose.onNodeWithTag("update_check").performScrollTo().assertIsDisplayed().assertTextEquals("Versiya 1.1.0 · Yeniləməni yoxla")
+        shot("today_update")
+        compose.onNodeWithTag("update_check").performClick()
+        assertEquals(1, updates.calls)
+        updates.checking = true
+        compose.onNodeWithTag("update_check").assertTextEquals("Versiya 1.1.0 · Yoxlanılır...")
+    }
+
+    @Test
+    fun today_has_no_update_line_without_updates() {
+        loggedIn()
+        compose.onNodeWithTag("update_check").assertDoesNotExist()
     }
 
     private fun loggedIn(): OwnerState {

@@ -13,30 +13,47 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.alfapos.shared.net.Offline
 import app.alfapos.shared.ui.PrimaryButton
 import app.alfapos.shared.ui.SecondaryButton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Açılışda yeni versiya yoxlanır; varsa APK səssiz yüklənir və istifadəçidən soruşulur ([UpdatePrompt]):
- * "Yenilə" sistemin quraşdırma pəncərəsini açır, "Sonra" növbəti açılışa qədər susdurur. Yoxlama səssizdir:
- * internet yoxdursa və ya server cavab vermirsə istifadəçiyə heç nə göstərilmir.
+ * Yeni versiya kassa kimi yoxlanır: tətbiq önə çıxanda dərhal (son yoxlamadan 1 saat keçibsə), sonra hər saat ([run]);
+ * əl ilə də yoxlamaq olur ([checkNow]). Varsa APK səssiz yüklənir və istifadəçidən soruşulur ([UpdatePrompt]):
+ * "Yenilə" sistemin quraşdırma pəncərəsini açır, "Sonra" sualı növbəti saatlıq yoxlamaya qədər susdurur. Avtomatik
+ * yoxlama səssizdir: internet yoxdursa və ya server cavab vermirsə istifadəçiyə heç nə göstərilmir.
  */
-class UpdateFlow(private val updater: Updater, private val version: String, private val scope: CoroutineScope) {
+class UpdateFlow(
+    private val updater: Updater,
+    override val version: String,
+    private val scope: CoroutineScope,
+    private val clock: () -> Long = { System.currentTimeMillis() },
+) : AppUpdates {
     /** Yüklənib quraşdırılmağa hazır versiya; istifadəçi "Sonra" basanda null olur. */
     var ready: Release? by mutableStateOf(null)
         private set
 
-    /** Quraşdırma xətası və ya icazə izahı. */
+    /** Quraşdırma xətası, icazə izahı və ya əl ilə yoxlamanın nəticəsi. */
     var message: String? by mutableStateOf(null)
         private set
 
-    private var checking: Job? = null
+    private var isChecking by mutableStateOf(false)
+    override val checking: Boolean get() = isChecking
+
+    /** Son yoxlama vaxtı: yalnız yaddaşda (tətbiq yenidən açılanda ilk yoxlama dərhal olur). */
+    private var lastCheck: Long? = null
+
+    /** Bu açılışda yüklənmiş versiya: eyni versiya yenidən yüklənmir. */
+    private var downloaded: String? = null
+
+    /** Açarın mənbəyi: [run] verir, [checkNow] ondan oxuyur. */
+    private var keySource: () -> String? = { null }
 
     private val failureListener: (String) -> Unit = { text -> message = text }
 
@@ -49,18 +66,72 @@ class UpdateFlow(private val updater: Updater, private val version: String, priv
         if (Updater.onFailure === failureListener) Updater.onFailure = null
     }
 
-    /** [key] — buluda qoşulan ofisiant telefonunun açarı (sahibdə və Windows kassaya qoşulanda null). */
-    fun check(key: String?) {
-        if (checking?.isActive == true || ready != null) return
-        checking = scope.launch {
+    /**
+     * Avtomatik yoxlama dövrü: ön planda (`repeatOnLifecycle(STARTED)` içində) çağırılır. Son yoxlamadan 1 saat
+     * keçibsə dərhal yoxlayır, sonra hər 60 dəqiqədən bir. [key] — buluda qoşulan ofisiant telefonunun açarı
+     * (sahibdə və Windows kassaya qoşulanda null).
+     */
+    suspend fun run(key: () -> String?) {
+        keySource = key
+        while (true) {
+            delay(UpdatePolicy.waitMs(lastCheck, clock()))
+            lastCheck = clock()
+            autoCheck(key())
+        }
+    }
+
+    private suspend fun autoCheck(key: String?) {
+        if (isChecking) return
+        isChecking = true
+        try {
+            val offer = updater.check(version, key)
+            when (UpdatePolicy.decide(offer?.version, downloaded)) {
+                UpdatePolicy.Action.Nothing -> Unit
+                UpdatePolicy.Action.Download -> {
+                    updater.download(offer!!)
+                    downloaded = offer.version
+                    ready = offer
+                }
+                UpdatePolicy.Action.Ask -> if (ready == null) ready = offer
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // Səssiz: növbəti saatlıq yoxlamada yenidən
+        } finally {
+            isChecking = false
+        }
+    }
+
+    /** "Yeniləməni yoxla" düyməsi: açar [run]-dan götürülür. */
+    override fun checkNow() = checkNow(keySource())
+
+    /** Əl ilə yoxlama: nəticə [message] ilə göstərilir. */
+    fun checkNow(key: String?) {
+        if (isChecking) return
+        isChecking = true
+        scope.launch {
             try {
-                val offer = updater.check(version, key) ?: return@launch
-                updater.download(offer)
-                ready = offer
+                val offer = updater.check(version, key)
+                when (UpdatePolicy.decide(offer?.version, downloaded)) {
+                    UpdatePolicy.Action.Nothing -> message = "Ən son versiyadır ($version)."
+                    UpdatePolicy.Action.Download -> {
+                        message = "Yeni versiya ${offer!!.version} yüklənir..."
+                        updater.download(offer)
+                        downloaded = offer.version
+                        message = null
+                        ready = offer
+                    }
+                    UpdatePolicy.Action.Ask -> ready = offer
+                }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                // Səssiz: növbəti açılışda yenidən yoxlanacaq
+            } catch (_: Offline) {
+                message = "Yeniləməni yoxlamaq üçün internet lazımdır."
+            } catch (e: Exception) {
+                message = "Yeniləmə yoxlanmadı: ${e.message}"
+            } finally {
+                isChecking = false
             }
         }
     }

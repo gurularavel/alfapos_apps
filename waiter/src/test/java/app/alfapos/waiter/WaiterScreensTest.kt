@@ -1,5 +1,8 @@
 package app.alfapos.waiter
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -26,6 +29,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
 import app.alfapos.shared.store.MemoryStore
+import app.alfapos.shared.update.AppUpdates
 import app.alfapos.shared.waiter.WaiterAuth
 import app.alfapos.shared.waiter.ui.WaiterApp
 import app.alfapos.shared.waiter.ui.WaiterScreen
@@ -377,6 +381,40 @@ class WaiterScreensTest {
         compose.onNodeWithText("PIN kodunuzu daxil edin").assertIsDisplayed()
         compose.onNodeWithText("Sessiya bitib. Yenidən PIN ilə daxil olun.").assertIsDisplayed()
         shot("pin_session_expired")
+    }
+
+    private class FakeUpdates(override val version: String = "1.0.3") : AppUpdates {
+        override var checking by mutableStateOf(false)
+        var calls = 0
+
+        override fun checkNow() {
+            calls++
+        }
+    }
+
+    @Test
+    fun tables_menu_offers_update_check_with_version() {
+        val state = loggedIn()
+        val updates = FakeUpdates()
+        state.updates = updates
+        compose.onNodeWithContentDescription("Daha çox").performClick()
+        compose.onNodeWithText("Yeniləməni yoxla").assertIsDisplayed()
+        compose.onNodeWithText("Versiya 1.0.3").assertIsDisplayed()
+        screenShot("tables_menu_update")
+        compose.onNodeWithTag("menu_update").performClick()
+        assertEquals(1, updates.calls)
+        // Yoxlama gedəndə menyuda "Yoxlanılır..." görünür və basmaq olmur
+        updates.checking = true
+        compose.onNodeWithContentDescription("Daha çox").performClick()
+        compose.onNodeWithText("Yoxlanılır...").assertIsDisplayed()
+        compose.onNodeWithTag("menu_update").assertIsNotEnabled()
+    }
+
+    @Test
+    fun tables_menu_has_no_update_item_without_updates() {
+        loggedIn()
+        compose.onNodeWithContentDescription("Daha çox").performClick()
+        compose.onNodeWithText("Yeniləməni yoxla").assertDoesNotExist()
     }
 
     private fun loggedIn(): WaiterState {

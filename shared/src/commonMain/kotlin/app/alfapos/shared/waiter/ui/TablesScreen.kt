@@ -156,7 +156,7 @@ fun TablesScreen(state: WaiterState) {
     }
 }
 
-/** Başlığın "⋮" menyusu: Printerlər (admin PIN-i istənmir) və Çıxış. */
+/** Başlığın "⋮" menyusu: Printerlər (admin PIN-i istənmir), Yeniləməni yoxla (varsa) və Çıxış. */
 @Composable
 private fun TablesMenu(state: WaiterState) {
     val scope = rememberCoroutineScope()
@@ -169,6 +169,20 @@ private fun TablesMenu(state: WaiterState) {
                 leadingIcon = { Icon(Icons.Filled.Print, null, tint = Palette.Zinc700) },
                 onClick = { open = false; state.openPrinters() },
             )
+            state.updates?.let { updates ->
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(if (updates.checking) "Yoxlanılır..." else "Yeniləməni yoxla", fontSize = 16.sp)
+                            Text("Versiya ${updates.version}", fontSize = 12.sp, color = Palette.Zinc500)
+                        }
+                    },
+                    leadingIcon = { Icon(Icons.Filled.Refresh, null, tint = Palette.Zinc700) },
+                    enabled = !updates.checking,
+                    onClick = { open = false; updates.checkNow() },
+                    modifier = Modifier.testTag("menu_update"),
+                )
+            }
             DropdownMenuItem(
                 text = { Text("Çıxış", fontSize = 16.sp) },
                 leadingIcon = { Icon(Icons.AutoMirrored.Filled.Logout, null, tint = Palette.Zinc700) },

@@ -3,6 +3,7 @@ package app.alfapos.shared.owner.ui
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -44,10 +45,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.alfapos.shared.net.J
+import app.alfapos.shared.update.AppUpdates
 import app.alfapos.shared.nowMillis
 import app.alfapos.shared.ui.Banner
 import app.alfapos.shared.ui.Palette
@@ -160,6 +163,7 @@ fun TodayScreen(state: OwnerState) {
                 Block("Az qalan stok") { LowStock(d["lowStock"].items) }
                 Block("Bugünkü rezervlər") { Reservations(d["reservations"].items) }
                 Block("Son rəylər") { Feedbacks(d["feedbacks"].items, d["cancelledToday"].long) }
+                state.updates?.let { UpdateLine(it) }
             }
         }
     }
@@ -177,6 +181,16 @@ fun TodayScreen(state: OwnerState) {
             containerColor = Color.White,
         )
     }
+}
+
+/** Ən altda: "Versiya X · Yeniləməni yoxla" (toxunulan); yoxlama gedəndə "Yoxlanılır...". */
+@Composable
+private fun UpdateLine(updates: AppUpdates) {
+    Text(
+        if (updates.checking) "Versiya ${updates.version} · Yoxlanılır..." else "Versiya ${updates.version} · Yeniləməni yoxla",
+        modifier = Modifier.fillMaxWidth().clickable(enabled = !updates.checking) { updates.checkNow() }.padding(vertical = 12.dp).testTag("update_check"),
+        textAlign = TextAlign.Center, fontSize = 14.sp, color = Palette.Zinc500,
+    )
 }
 
 /** Kart: başlıq və kiçik qeyd. */

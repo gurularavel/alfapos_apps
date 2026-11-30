@@ -57,6 +57,7 @@ import app.alfapos.shared.net.ApiClient
 import app.alfapos.shared.net.ApiError
 import app.alfapos.shared.net.J
 import app.alfapos.shared.net.Offline
+import app.alfapos.shared.update.AppUpdates
 import app.alfapos.shared.net.SessionExpired
 import app.alfapos.shared.owner.Owner
 import app.alfapos.shared.owner.OwnerAuth
@@ -89,6 +90,9 @@ enum class OwnerTab(val title: String, val scopes: String) {
  * silinir), `ApiError` / `Offline` [error] kimi göstərilir. Saxlanmış sessiya varsa tətbiq birbaşa əsas hissədə açılır.
  */
 class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") {
+    /** Yeniləmə vəziyyəti (MainActivity doldurur, testlərdə null: "Bu gün"də "Yeniləməni yoxla" görünmür). */
+    var updates: AppUpdates? by mutableStateOf(null)
+
     private val restored: Owner? = auth.restore()
 
     var screen: OwnerScreen by mutableStateOf(if (restored != null) OwnerScreen.Main else OwnerScreen.Login)

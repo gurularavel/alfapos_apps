@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.alfapos.shared.net.ApiError
 import app.alfapos.shared.net.Offline
+import app.alfapos.shared.update.AppUpdates
 import app.alfapos.shared.net.SessionExpired
 import app.alfapos.shared.nowMillis
 import app.alfapos.shared.print.DocPrinter
@@ -136,6 +137,9 @@ class WaiterState(
     /** Çap ekrandan asılı deyil: göndərişdən sonra Masalar açılanda da davam edir. */
     private val printScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
+    /** Yeniləmə vəziyyəti (MainActivity doldurur, testlərdə null: menyuda "Yeniləməni yoxla" görünmür). */
+    var updates: AppUpdates? by mutableStateOf(null)
+
     private val saved = store.load()
 
     var screen: WaiterScreen by mutableStateOf(if (saved != null) WaiterScreen.Pin else WaiterScreen.Pair)

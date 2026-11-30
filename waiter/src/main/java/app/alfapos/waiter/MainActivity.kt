@@ -5,7 +5,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.alfapos.shared.net.ApiClient
 import app.alfapos.shared.net.NetworkWatcher
 import app.alfapos.shared.print.PrinterAddresses
@@ -18,6 +20,7 @@ import app.alfapos.shared.waiter.WaiterAuth
 import app.alfapos.shared.waiter.ui.WaiterApp
 import app.alfapos.shared.waiter.ui.WaiterScreen
 import app.alfapos.shared.waiter.ui.WaiterState
+import kotlinx.coroutines.launch
 
 /** AlfaPOS Ofisiant: telefon dik işləyir; qoşulma, giriş və sifariş vəziyyəti [WaiterState]-dədir. */
 class MainActivity : ComponentActivity() {
@@ -52,7 +55,11 @@ class MainActivity : ComponentActivity() {
             WaiterApp(state)
             UpdatePrompt(update)
         }
-        update.check(store.load()?.takeUnless { it.viaHub }?.deviceKey)
+        state.updates = update
+        // Kassa kimi: tətbiq önə çıxanda (son yoxlamadan 1 saat keçibsə) və sonra hər saat yeni versiya yoxlanır
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { update.run { store.load()?.takeUnless { it.viaHub }?.deviceKey } }
+        }
         // Kassa kimi: Wi-Fi / kabel X-AlfaPOS-Net ilə gedir, server restoranın şəbəkəsini ofisiant çağırışları üçün öyrənir
         NetworkWatcher.start(applicationContext)
     }

@@ -4,8 +4,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.alfapos.shared.owner.OwnerAuth
 import app.alfapos.shared.owner.ui.OwnerApp
 import app.alfapos.shared.owner.ui.OwnerScreen
@@ -16,6 +18,8 @@ import app.alfapos.shared.store.SecureStore
 import app.alfapos.shared.update.UpdateFlow
 import app.alfapos.shared.update.UpdatePrompt
 import app.alfapos.shared.update.Updater
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /**
  * AlfaPOS Sahib: restoran sahibi alfapos.app-a e-poçt və parolla daxil olur, satışları yalnız oxuyur.
@@ -41,15 +45,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        state.updates = update
+        // Giriş edəndən sonra (girişdən əvvəl restoran bilinmir), tətbiq önə çıxanda: dərhal, sonra hər saat
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                snapshotFlow { state.screen == OwnerScreen.Main }.collectLatest { signedIn -> if (signedIn) update.run { null } }
+            }
+        }
         setContent {
             // "Geri": açıq hesabat / faktura bağlanır, sonra Bu gün; Bu gün / giriş ekranında tətbiq bağlanır
             BackHandler(enabled = state.screen == OwnerScreen.Main && state.tab != OwnerTab.Today) { if (!state.back()) state.select(OwnerTab.Today) }
             OwnerApp(state)
             UpdatePrompt(update)
-            // Giriş edəndən sonra yoxlanır (girişdən əvvəl restoran bilinmir)
-            LaunchedEffect(state.screen) {
-                if (state.screen == OwnerScreen.Main) update.check(null)
-            }
         }
     }
 
