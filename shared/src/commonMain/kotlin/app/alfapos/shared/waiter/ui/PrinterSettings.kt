@@ -12,6 +12,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import app.alfapos.shared.print.PrinterScan
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -44,7 +60,21 @@ fun PrinterSettingsScreen(state: WaiterState) {
     val settings = state.printSettings
     var receipt by remember { mutableStateOf(printers.receipt) }
     var kitchen by remember { mutableStateOf(printers.ownKitchen(null)) }
+    var searching by remember { mutableStateOf(false) }
     val own = remember { mutableStateMapOf<Long, String>().apply { settings.departments.forEach { put(it.id, printers.ownKitchen(it.id)) } } }
+
+    if (searching) {
+        PrinterSearchDialog(state, onClose = { searching = false }) { address, kitchenPrinter ->
+            if (kitchenPrinter) {
+                kitchen = address
+                printers.setKitchen(null, address)
+            } else {
+                receipt = address
+                printers.receipt = address
+            }
+            state.printerPicked(if (kitchenPrinter) "Mətbəx printeri: $address" else "Qəbz printeri: $address")
+        }
+    }
 
     Column(Modifier.fillMaxSize().background(Palette.Page).systemBarsPadding()) {
         PhoneHeader("Printerlər", "Wi‑Fi / kabel, port 9100", onBack = { state.back() })
@@ -55,9 +85,10 @@ fun PrinterSettingsScreen(state: WaiterState) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                "Printerin IP ünvanını yazın (printerin özündən sınaq çapında görünür). Kağız eni saytdakı Çap ayarlarından gəlir: ${settings.paperWidth} mm.",
+                "Printerin IP ünvanını yazın (printerin özündən sınaq çapında görünür) və ya \"Printer axtar\" ilə şəbəkədə tapın. Kağız eni saytdakı Çap ayarlarından gəlir: ${settings.paperWidth} mm.",
                 color = Palette.Zinc500, fontSize = 15.sp,
             )
+            SecondaryButton("Printer axtar", Modifier.fillMaxWidth().testTag("printer_search"), icon = Icons.Filled.Search) { searching = true }
             PrinterRow(receipt, { receipt = it }, "Qəbz printeri", "printer_receipt", "192.168.1.50") {
                 printers.receipt = receipt
                 state.testPrint(printers.receipt)
@@ -103,4 +134,73 @@ private fun PrinterRow(value: String, onChange: (String) -> Unit, label: String,
         )
         SecondaryButton("Sınaq", onClick = onTest)
     }
+}
+
+/**
+ * Şəbəkədə printer axtarışı (kassanın PrinterSearchDialog-u): telefonun şəbəkəsində 9100 portu açıq olan ünvanlar.
+ * Hər birinə sınaq çapı göndərib qəbz və ya mətbəx printeri kimi seçmək olur.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PrinterSearchDialog(state: WaiterState, onClose: () -> Unit, onPick: (address: String, kitchen: Boolean) -> Unit) {
+    val local = remember { state.network.localAddress() }
+    val hosts = remember(local) { local?.let { PrinterScan.hostsToScan(it.first, it.second) }.orEmpty() }
+    var checked by remember { mutableStateOf(0) }
+    var found by remember { mutableStateOf<List<String>?>(null) }
+    var round by remember { mutableStateOf(0) }
+    LaunchedEffect(round) {
+        if (hosts.isEmpty()) {
+            found = emptyList()
+            return@LaunchedEffect
+        }
+        found = null
+        checked = 0
+        val progress = MutableStateFlow(0)
+        val watcher = launch { progress.collect { checked = it } }
+        found = PrinterScan.scan(hosts, probe = { state.network.isOpen(it) }, onProgress = { progress.value = it })
+        watcher.cancel()
+    }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Şəbəkədə printer axtarışı", fontWeight = FontWeight.Black) },
+        text = {
+            val result = found
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when {
+                    local == null -> Text("Telefon Wi‑Fi və ya kabel şəbəkəsinə qoşulmayıb.", color = Palette.Red600, fontWeight = FontWeight.Bold)
+                    result == null -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CircularProgressIndicator(Modifier.size(28.dp), color = Palette.Brand500)
+                        Text("Axtarılır: $checked / ${hosts.size} ünvan (${local.first})", fontWeight = FontWeight.SemiBold)
+                    }
+                    result.isEmpty() -> Text(
+                        "Printer tapılmadı. Printerin yandığını və telefonla eyni Wi‑Fi / şəbəkədə olduğunu yoxlayın. Printer ünvanını öz sınaq çapında da göstərir: onu əl ilə yazmaq olar.",
+                        color = Palette.Zinc700,
+                    )
+                    else -> {
+                        Text("${result.size} printer tapıldı (9100 portu açıqdır). Sınaq çapı gələni seçin.", color = Palette.Zinc500)
+                        result.forEach { address ->
+                            FlowRow(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Palette.Zinc50).padding(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                            ) {
+                                Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Filled.Print, null, tint = Palette.Brand600)
+                                    Text(address, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                }
+                                SecondaryButton("Sınaq", Modifier.testTag("pick_test_$address")) { state.testPrint(address) }
+                                SecondaryButton("Qəbz", Modifier.testTag("pick_receipt_$address")) { onPick(address, false) }
+                                PrimaryButton("Mətbəx", Modifier.testTag("pick_kitchen_$address")) { onPick(address, true) }
+                            }
+                        }
+                        Text("Printerin ünvanı sonra dəyişməsin deyə routerdə ona sabit IP verin.", fontSize = 13.sp, color = Palette.Zinc500)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (found != null && hosts.isNotEmpty()) TextButton(onClick = { round++ }) { Text("Yenidən axtar", fontWeight = FontWeight.Bold, fontSize = 16.sp) }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Bağla", fontSize = 16.sp) } },
+        containerColor = Color.White,
+    )
 }

@@ -69,6 +69,8 @@ import app.alfapos.shared.print.PrintDoc
 import app.alfapos.shared.print.PrintFailed
 import app.alfapos.shared.print.PrintSettings
 import app.alfapos.shared.print.PrinterAddresses
+import app.alfapos.shared.print.PrinterNetwork
+import app.alfapos.shared.print.printerNetwork
 import app.alfapos.shared.print.receiptPrinter
 import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
@@ -129,6 +131,8 @@ class WaiterState(
     /** Bu telefonun printer ünvanları (Printerlər ekranı). */
     val printers: PrinterAddresses = PrinterAddresses(MemoryStore()),
     private val printer: DocPrinter = receiptPrinter(),
+    /** Printer axtarışı üçün telefonun şəbəkəsi (testdə saxtası qoyulur). */
+    val network: PrinterNetwork = printerNetwork(),
     /** Çap ekrandan asılı deyil: göndərişdən sonra Masalar açılanda da davam edir. */
     private val printScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
 ) {
@@ -645,6 +649,11 @@ class WaiterState(
         error = null
         notice = null
         screen = WaiterScreen.Printers
+    }
+
+    /** Printer axtarışından seçilən ünvan artıq saxlanılıb: ekranda xəbər göstərilir. */
+    fun printerPicked(message: String) {
+        notice = message
     }
 
     fun printersSaved() {

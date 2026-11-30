@@ -20,6 +20,9 @@ import app.alfapos.shared.print.DocPrinter
 import app.alfapos.shared.print.PrintDoc
 import app.alfapos.shared.print.PrintFailed
 import app.alfapos.shared.print.PrinterAddresses
+import app.alfapos.shared.print.PrinterNetwork
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.onAllNodesWithText
 import app.alfapos.shared.store.Connection
 import app.alfapos.shared.store.ConnectionStore
 import app.alfapos.shared.store.MemoryStore
@@ -84,6 +87,14 @@ class WaiterScreensTest {
     @Volatile private var sendJson = """{"message":"Sifariş mətbəxə göndərildi.","order":{"id":43,"token_no":9}}"""
     private val printerStore = MemoryStore()
     private val printer = FakePrinter()
+    private val network = FakeNetwork()
+
+    /** Telefonun şəbəkəsi: 192.168.1.23/24, 9100 portu yalnız [open] ünvanlarda açıqdır. */
+    private class FakeNetwork : PrinterNetwork {
+        @Volatile var open = setOf("192.168.1.87")
+        override fun localAddress() = "192.168.1.23" to 24
+        override suspend fun isOpen(host: String, port: Int) = host in open
+    }
 
     /** Printerin yerinə: nəyin hara çap olunduğunu yazır, istəsək xəta atır. */
     private class FakePrinter : DocPrinter {
@@ -127,7 +138,7 @@ class WaiterScreensTest {
     private fun newState(): WaiterState =
         WaiterState(
             WaiterAuth(store, client = { server -> ApiClient(server, engine) }), store, deviceName = "Test telefonu",
-            printers = PrinterAddresses(printerStore), printer = printer,
+            printers = PrinterAddresses(printerStore), printer = printer, network = network,
         )
 
     private fun pairedStore() = store.save(Connection("https://alfapos.app", "K1", "Dükan", false))
@@ -563,6 +574,26 @@ class WaiterScreensTest {
         settle { state.screen == WaiterScreen.Pair }
         assertEquals(null, store.load())
         compose.onNodeWithText("AlfaPOS Ofisiant").assertIsDisplayed()
+    }
+
+    @Test
+    fun printer_search_lists_found_printers_and_stores_the_picked_one() {
+        network.open = setOf("192.168.1.12", "192.168.1.87")
+        val state = loggedIn()
+        state.openPrinters()
+        settle { state.screen == WaiterScreen.Printers }
+        compose.onNodeWithTag("printer_search").performClick()
+        settle { compose.onAllNodesWithText("2 printer tapıldı (9100 portu açıqdır). Sınaq çapı gələni seçin.").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("192.168.1.12").assertIsDisplayed()
+        screenShot("printers_search")
+        compose.onNodeWithTag("pick_kitchen_192.168.1.87").performClick()
+        assertEquals("192.168.1.87", printerStore.get("printer.kitchen"))
+        compose.onNodeWithTag("pick_receipt_192.168.1.12").performClick()
+        assertEquals("192.168.1.12", printerStore.get("printer.receipt"))
+        compose.onNodeWithText("Bağla").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Qəbz printeri: 192.168.1.12").assertIsDisplayed()
+        compose.onNodeWithTag("printer_kitchen").assertTextContains("192.168.1.87")
     }
 
     @Test
