@@ -20,6 +20,7 @@ import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.RemoveShoppingCart
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -77,12 +78,13 @@ enum class OwnerTab(val title: String, val scopes: String) {
     Today("Bu gün", "DASHBOARD"),
     Reports("Hesabatlar", "REPORTS"),
     Stock("Anbar", "INVENTORY"),
+    Purchase("Bazarlıq", "EXPENSES"),
     Returns("Ləğvlər", "APPROVE,REPORTS"),
     Invoices("Fakturalar", "INVOICES"),
 }
 
 /**
- * Ekranlar arası vəziyyət. Tətbiq yalnız oxuyur: girişdən sonra bütün sorğular GET-dir.
+ * Ekranlar arası vəziyyət. Tətbiq əsasən oxuyur (yeganə yazı: "Bazarlıq").
  * Sorğular [guarded] ilə gedir: `SessionExpired` giriş ekranına qaytarır (e-poçt yerində qalır, saxlanmış sessiya
  * silinir), `ApiError` / `Offline` [error] kimi göstərilir. Saxlanmış sessiya varsa tətbiq birbaşa əsas hissədə açılır.
  */
@@ -122,6 +124,7 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
     val data = OwnerData(auth.api)
     val reports = ReportsModel(this)
     val stock = StockModel(this)
+    val purchase = PurchaseModel(this)
     val returns = ReturnsModel(this)
     val invoices = InvoicesModel(this)
 
@@ -202,6 +205,7 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
         today = null
         reports.reset()
         stock.reset()
+        purchase.reset()
         returns.reset()
         invoices.reset()
         tab = OwnerTab.Today
@@ -296,11 +300,12 @@ private fun OwnerTab.icon(): ImageVector = when (this) {
     OwnerTab.Today -> Icons.Filled.Today
     OwnerTab.Reports -> Icons.Filled.Assessment
     OwnerTab.Stock -> Icons.Filled.Inventory2
+    OwnerTab.Purchase -> Icons.Filled.ShoppingCart
     OwnerTab.Returns -> Icons.Filled.RemoveShoppingCart
     OwnerTab.Invoices -> Icons.AutoMirrored.Filled.ReceiptLong
 }
 
-/** Əsas hissə: seçilmiş bölmə və altda 5 bölməli naviqasiya. */
+/** Əsas hissə: seçilmiş bölmə və altda 6 bölməli naviqasiya. */
 @Composable
 private fun MainScreen(state: OwnerState) {
     Column(Modifier.fillMaxSize().background(Palette.Page).systemBarsPadding()) {
@@ -309,6 +314,7 @@ private fun MainScreen(state: OwnerState) {
                 OwnerTab.Today -> TodayScreen(state)
                 OwnerTab.Reports -> ReportsScreen(state)
                 OwnerTab.Stock -> StockScreen(state)
+                OwnerTab.Purchase -> PurchaseScreen(state)
                 OwnerTab.Returns -> ReturnsScreen(state)
                 OwnerTab.Invoices -> InvoicesScreen(state)
             }

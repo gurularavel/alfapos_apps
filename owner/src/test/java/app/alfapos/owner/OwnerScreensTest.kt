@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import app.alfapos.shared.clockOverride
+import app.alfapos.shared.owner.DraftLine
 import app.alfapos.shared.owner.OwnerAuth
 import app.alfapos.shared.owner.ui.OwnerApp
 import app.alfapos.shared.owner.ui.OwnerScreen
@@ -26,9 +27,11 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.http.content.TextContent
 import kotlinx.coroutines.runBlocking
 import java.io.File
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.After
 import org.junit.Before
@@ -74,6 +77,8 @@ class OwnerScreensTest {
     private val requests = java.util.Collections.synchronizedList(mutableListOf<String>())
     @Volatile private var expired = false
     @Volatile private var wrongPassword = false
+    @Volatile private var purchaseFails = false
+    private val purchaseBodies = java.util.Collections.synchronizedList(mutableListOf<String>())
 
     private val engine = MockEngine { request ->
         requests += request.method.value + " " + request.url.encodedPath
@@ -98,6 +103,15 @@ class OwnerScreensTest {
             "/dashboard/returns" -> respond(RETURNS, HttpStatusCode.OK, json)
             "/dashboard/invoices" -> respond(INVOICES, HttpStatusCode.OK, json)
             "/dashboard/invoices/7/receipt" -> respond(RECEIPT, HttpStatusCode.OK, json)
+            "/native/owner/purchase-form" -> respond(PURCHASE_FORM, HttpStatusCode.OK, json)
+            "/native/owner/purchases" -> {
+                purchaseBodies += (request.body as TextContent).text
+                if (purchaseFails) {
+                    respond("""{"message":"x","errors":{"account_id":["Hansı balansdan ödənildiyini seçin."]}}""", HttpStatusCode.UnprocessableEntity, json)
+                } else {
+                    respond("""{"status":"saved","id":9,"total":45.6}""", HttpStatusCode.OK, json)
+                }
+            }
             else -> respond("""{"ok":true}""", HttpStatusCode.OK, json)
         }
     }
@@ -179,7 +193,7 @@ class OwnerScreensTest {
         compose.onNodeWithTag("kpi_revenue").assertIsDisplayed().assertTextEquals("1250.50 ₼")
         compose.onNodeWithText("Bugünkü sifarişlər").assertIsDisplayed()
         compose.onNodeWithTag("kpi_orders").assertTextEquals("42")
-        listOf("Bu gün", "Hesabatlar", "Anbar", "Ləğvlər", "Fakturalar").forEach { compose.onNodeWithTag("tab_$it").assertIsDisplayed() }
+        listOf("Bu gün", "Hesabatlar", "Anbar", "Bazarlıq", "Ləğvlər", "Fakturalar").forEach { compose.onNodeWithTag("tab_$it").assertIsDisplayed() }
         shot("today")
         compose.onNodeWithText("Top məhsullar").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Plov").performScrollTo().assertIsDisplayed()
@@ -304,6 +318,93 @@ class OwnerScreensTest {
     }
 
     @Test
+    fun purchase_tab_builds_basket_and_saves() {
+        val state = loggedIn()
+        open("Bazarlıq")
+        assertEquals(OwnerTab.Purchase, state.tab)
+        settle { state.purchase.form != null }
+        compose.onNodeWithText("Un").assertIsDisplayed()
+        compose.onNodeWithText("Son bazarlıqlar").assertIsDisplayed()
+        shot("purchase")
+
+        // Mala toxun: qiymət hazır gəlir, miqdar vergüllə yazılır
+        compose.onNodeWithText("Un").performClick()
+        compose.onNodeWithText("22.8").assertIsDisplayed()
+        compose.onNodeWithTag("line_qty").performTextInput("2,5")
+        compose.onNodeWithTag("line_confirm").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(DraftLine(5, "Un", "kg", 2.5, 22.8)), state.purchase.draft.lines)
+        assertTrue(session.get("purchase_draft")!!.contains("\"Un\""))
+        compose.onNodeWithTag("purchase_total").assertTextEquals("57.00 ₼")
+        compose.onAllNodesWithText("Son bazarlıqlar").assertCountEquals(0)
+
+        // Yeni mal: siyahıda yoxdur, adı ilə gedir
+        compose.onNodeWithTag("purchase_new").performClick()
+        compose.onNodeWithTag("new_name").performTextInput("Limon")
+        compose.onNodeWithTag("new_qty").performTextInput("1")
+        compose.onNodeWithTag("new_price").performTextInput("4,5")
+        compose.onNodeWithTag("new_confirm").performClick()
+        compose.waitForIdle()
+        assertEquals(DraftLine(null, "Limon", "pc", 1.0, 4.5), state.purchase.draft.lines[1])
+        compose.onNodeWithTag("purchase_total").assertTextEquals("61.50 ₼")
+        // Silmək
+        compose.onNodeWithTag("basket_remove_1").performClick()
+        compose.waitForIdle()
+        assertEquals(1, state.purchase.draft.lines.size)
+        shot("purchase_basket")
+
+        val key = state.purchase.draft.key
+        compose.onNodeWithTag("purchase_save").performClick()
+        compose.onNodeWithText("Kassa · 120.50 ₼").assertIsDisplayed()
+        compose.onNodeWithText("Windows kassaya göndəriləcək").assertIsDisplayed()
+        compose.onNodeWithTag("pay_confirm").performClick()
+        settle { state.purchase.notice != null && !state.purchase.submitting }
+
+        assertEquals("Bazarlıq yazıldı: 45.60 ₼", state.purchase.notice)
+        compose.onNodeWithText("Bazarlıq yazıldı: 45.60 ₼").assertIsDisplayed()
+        assertTrue(state.purchase.draft.lines.isEmpty())
+        assertNotEquals(key, state.purchase.draft.key)
+        assertEquals(null, session.get("purchase_draft"))
+        val sent = purchaseBodies.single()
+        assertTrue(sent, sent.contains("\"key\":\"$key\"") && sent.contains("\"account_id\":1") && sent.contains("\"purchase_item_id\":5"))
+        // Form yenidən yükləndi (son bazarlıqlar, balanslar)
+        assertEquals(2, requests.count { it == "GET /native/owner/purchase-form" })
+    }
+
+    @Test
+    fun failed_purchase_keeps_basket_and_key() {
+        val state = loggedIn()
+        open("Bazarlıq")
+        settle { state.purchase.form != null }
+        state.purchase.add(DraftLine(5, "Un", "kg", 2.0, 22.8))
+        val key = state.purchase.draft.key
+        purchaseFails = true
+        runBlocking { state.purchase.submit(1, null, "") }
+        assertEquals("Hansı balansdan ödənildiyini seçin.", state.error)
+        assertEquals(1, state.purchase.draft.lines.size)
+        assertEquals(key, state.purchase.draft.key)
+        assertEquals(null, state.purchase.notice)
+        assertTrue(session.get("purchase_draft")!!.contains(key))
+        // Təkrar cəhd eyni açarla gedir
+        purchaseFails = false
+        runBlocking { state.purchase.submit(1, null, "") }
+        assertEquals(2, purchaseBodies.count { it.contains("\"key\":\"$key\"") })
+        assertTrue(state.purchase.draft.lines.isEmpty())
+    }
+
+    @Test
+    fun logout_forgets_the_purchase_draft() {
+        val state = loggedIn()
+        state.purchase.add(DraftLine(null, "Limon", "kg", 1.0, 4.0))
+        assertTrue(session.get("purchase_draft") != null)
+        compose.onNodeWithTag("today_logout").performClick()
+        compose.onNodeWithText("Çıx").performClick()
+        settle { state.screen == OwnerScreen.Login }
+        assertEquals(null, session.get("purchase_draft"))
+        assertTrue(state.purchase.draft.lines.isEmpty())
+    }
+
+    @Test
     fun owner_data_only_uses_get() {
         val state = loggedIn()
         open("Hesabatlar")
@@ -410,6 +511,15 @@ class OwnerScreensTest {
               "rows":[["26.11.2026",12,"450.00 ₼","10.00 ₼","0.00 ₼","40.00 ₼","0.00 ₼","480.00 ₼"],["27.11.2026",8,"300.50 ₼","0.00 ₼","0.00 ₼","27.00 ₼","12.50 ₼","315.00 ₼"]],
               "summary":["Cəmi",20,"750.50 ₼","10.00 ₼","0.00 ₼","67.00 ₼","12.50 ₼","795.00 ₼"],
               "branches":[{"id":1,"name":"Mərkəz"},{"id":2,"name":"Gənclik"}],"terminals":[]}}
+        """.trimIndent()
+
+        val PURCHASE_FORM = """
+            {"items":[{"id":5,"name":"Un","unit":"kg","unit_label":"kq","price":22.8},{"id":6,"name":"Şəkər","unit":"kg","unit_label":"kq","price":null},
+                      {"id":7,"name":"Süd","unit":"l","unit_label":"l","price":2.1}],
+             "accounts":[{"id":1,"name":"Kassa","balance":120.5},{"id":2,"name":"Bank","balance":1500}],
+             "suppliers":[{"id":3,"name":"Aqro MMC"}],
+             "units":{"pc":"ədəd","g":"q","kg":"kq","ml":"ml","l":"l"},"to_kassa":true,
+             "recent":[{"id":11,"date":"2026-11-29","total":45.6,"paid":"Kassa","lines":"Un, Şəkər"},{"id":10,"date":"2026-11-27","total":80,"paid":"Nisyə · Aqro MMC","lines":"Süd"}]}
         """.trimIndent()
 
         val REPORTS = """

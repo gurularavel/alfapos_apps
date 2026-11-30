@@ -54,6 +54,7 @@ class OwnerAuth(
     fun forget() {
         api.clearSession()
         api.sessionStore?.set(OWNER_KEY, null)
+        api.sessionStore?.set(DraftStore.KEY, null)
     }
 
     private fun owner(result: J): Owner {
