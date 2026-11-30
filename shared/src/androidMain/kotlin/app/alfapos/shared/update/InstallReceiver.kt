@@ -24,11 +24,7 @@ class InstallReceiver : BroadcastReceiver() {
                     Updater.report("Quraşdırma pəncərəsi açılmadı.")
                     return
                 }
-                try {
-                    context.startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                } catch (e: Exception) {
-                    Updater.report("Quraşdırma pəncərəsi açılmadı: ${e.message}")
-                }
+                Updater.confirm(context, confirm)
             }
             // Uğurlu olanda tətbiq yenisi ilə əvəzlənir (proses bağlanır), bildirişə ehtiyac yoxdur
             PackageInstaller.STATUS_SUCCESS -> Unit

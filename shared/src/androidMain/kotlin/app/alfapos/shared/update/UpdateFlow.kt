@@ -55,15 +55,44 @@ class UpdateFlow(
     /** Açarın mənbəyi: [run] verir, [checkNow] ondan oxuyur. */
     private var keySource: () -> String? = { null }
 
-    private val failureListener: (String) -> Unit = { text -> message = text }
+    /** Quraşdırma alınmadı: mesaj pəncərəsində "Brauzerdən yüklə" düyməsi də göstərilir. */
+    var offerBrowser: Boolean by mutableStateOf(false)
+        private set
+
+    /** Sistemin təsdiq pəncərəsini açan (Activity verir: `startActivity`). */
+    var confirmLauncher: ((android.content.Intent) -> Unit)? = null
+
+    private val failureListener: (String) -> Unit = { text -> failed(text) }
+    private val confirmListener: (android.content.Intent) -> Unit = { intent ->
+        val launch = confirmLauncher ?: throw IllegalStateException("pəncərə yoxdur")
+        launch(intent)
+    }
 
     init {
         Updater.onFailure = failureListener
+        Updater.onConfirm = confirmListener
     }
 
-    /** Activity bağlananda: statik `onFailure` köhnə Activity-ni saxlamasın. */
+    /** Activity bağlananda: statik dinləyicilər köhnə Activity-ni saxlamasın. */
     fun close() {
         if (Updater.onFailure === failureListener) Updater.onFailure = null
+        if (Updater.onConfirm === confirmListener) Updater.onConfirm = null
+    }
+
+    private fun failed(text: String) {
+        message = text
+        offerBrowser = true
+    }
+
+    /** "Brauzerdən yüklə": son versiyanın linki brauzerdə açılır. */
+    fun openInBrowser() {
+        message = null
+        offerBrowser = false
+        try {
+            updater.openInBrowser()
+        } catch (e: Exception) {
+            message = "Brauzer açılmadı. Linki əl ilə açın: " + Updater.publicLink(updater.app)
+        }
     }
 
     /**
@@ -142,6 +171,11 @@ class UpdateFlow(
 
     fun dismissMessage() {
         message = null
+        offerBrowser = false
+    }
+
+    companion object {
+        const val STUCK_AFTER_MS = 60_000L
     }
 
     /** "Yenilə": icazə yoxdursa əvvəl icazə səhifəsi açılır, sonra sistemin quraşdırma pəncərəsi. */
@@ -159,7 +193,14 @@ class UpdateFlow(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                message = "Quraşdırma açılmadı: ${e.message}"
+                failed("Quraşdırma açılmadı: ${e.message}")
+                return@launch
+            }
+            // Uğurlu quraşdırmada proses bağlanır və bura çatmır. Bir dəqiqədən sonra hələ də buradayıqsa,
+            // telefon quraşdırmanı səssizcə dayandırıb (bəzi Xiaomi / Redmi): brauzerdən yükləməyi təklif et.
+            delay(STUCK_AFTER_MS)
+            if (message == null) {
+                failed("Yeniləmə quraşdırılmadı. Bəzi telefonlar (Xiaomi, Redmi) tətbiq daxilindən quraşdırmaya icazə vermir. \"Brauzerdən yüklə\" basın, yüklənən faylı açıb quraşdırın.")
             }
         }
     }
@@ -189,7 +230,18 @@ fun UpdatePrompt(flow: UpdateFlow) {
         AlertDialog(
             onDismissRequest = { flow.dismissMessage() },
             text = { Text(message, fontSize = 15.sp) },
-            confirmButton = { PrimaryButton("Bağla") { flow.dismissMessage() } },
+            confirmButton = {
+                if (flow.offerBrowser) {
+                    PrimaryButton("Brauzerdən yüklə", Modifier.testTag("update_browser")) { flow.openInBrowser() }
+                } else {
+                    PrimaryButton("Bağla") { flow.dismissMessage() }
+                }
+            },
+            dismissButton = if (flow.offerBrowser) {
+                { SecondaryButton("Bağla") { flow.dismissMessage() } }
+            } else {
+                null
+            },
             modifier = Modifier.testTag("update_message"),
         )
     }

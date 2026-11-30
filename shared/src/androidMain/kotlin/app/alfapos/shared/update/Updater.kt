@@ -27,7 +27,7 @@ data class Release(val version: String, val url: String, val size: Long, val sha
  * pəncərəsində təsdiqləyir). Soruşan klient `api`-dir: sahib tətbiqində giriş etmiş sessiya (restoran ondan bilinir),
  * ofisiantda cihazın açarı `check(key = ...)` ilə gedir.
  */
-class Updater(private val context: Context, private val app: String, private val api: ApiClient) {
+class Updater(private val context: Context, val app: String, private val api: ApiClient) {
     private val dir = File(context.cacheDir, "updates")
 
     /** Yalnız testlər üçün: istehsalda yükləmə ünvanı yalnız https ola bilər. */
@@ -84,6 +84,11 @@ class Updater(private val context: Context, private val app: String, private val
         }
         partial.renameTo(file)
         file
+    }
+
+    /** Quraşdırma alınmayanda: son versiyanı brauzerdə açır (yüklənən faylı istifadəçi özü quraşdırır). */
+    fun openInBrowser() {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(publicLink(app))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     /** Android 8+: proqrama "naməlum mənbələrdən quraşdırma" icazəsi bir dəfə verilməlidir. */
@@ -168,6 +173,34 @@ class Updater(private val context: Context, private val app: String, private val
         fun report(message: String) {
             android.os.Handler(android.os.Looper.getMainLooper()).post { onFailure?.invoke(message) }
         }
+
+        /**
+         * Sistemin təsdiq pəncərəsini açan: açıq Activity (önündə olan pəncərə). Xiaomi / Redmi kimi telefonlar fondan
+         * (BroadcastReceiver-dən) açılan pəncərəni səssizcə bloklayır, Activity-dən açılan isə həmişə açılır.
+         */
+        @Volatile
+        var onConfirm: ((Intent) -> Unit)? = null
+
+        /** [InstallReceiver]: təsdiq pəncərəsi Activity-dən açılır; Activity yoxdursa köhnə üsulla, receiver-dən. */
+        fun confirm(context: Context, intent: Intent) {
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                val opened = try {
+                    onConfirm?.invoke(intent) != null
+                } catch (e: Exception) {
+                    false
+                }
+                if (!opened) {
+                    try {
+                        context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    } catch (e: Exception) {
+                        onFailure?.invoke("Quraşdırma pəncərəsi açılmadı: ${e.message}")
+                    }
+                }
+            }
+        }
+
+        /** Hamıya açıq son versiyanın linki (brauzerdən əl ilə yükləmək üçün). */
+        fun publicLink(app: String): String = "https://alfapos.app/release/" + if (app == "waiter") "o" else "s"
 
         /** Sistemin xəta kodu istifadəçi üçün başa düşülən mətnə. */
         fun failureText(status: Int, detail: String?): String = when (status) {

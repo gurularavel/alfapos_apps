@@ -56,6 +56,8 @@ class MainActivity : ComponentActivity() {
             UpdatePrompt(update)
         }
         state.updates = update
+        // Təsdiq pəncərəsi Activity-dən açılır: Xiaomi / Redmi fondan açılanı bloklayır
+        update.confirmLauncher = { startActivity(it) }
         // Kassa kimi: tətbiq önə çıxanda (son yoxlamadan 1 saat keçibsə) və sonra hər saat yeni versiya yoxlanır
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { update.run { store.load()?.takeUnless { it.viaHub }?.deviceKey } }

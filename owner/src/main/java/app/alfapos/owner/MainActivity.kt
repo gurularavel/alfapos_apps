@@ -46,6 +46,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         state.updates = update
+        // Təsdiq pəncərəsi Activity-dən açılır: Xiaomi / Redmi fondan açılanı bloklayır
+        update.confirmLauncher = { startActivity(it) }
         // Giriş edəndən sonra (girişdən əvvəl restoran bilinmir), tətbiq önə çıxanda: dərhal, sonra hər saat
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {

@@ -119,6 +119,47 @@ class UpdaterTest {
     }
 
     @Test
+    fun install_confirmation_opens_from_the_activity_when_there_is_one() {
+        val app = RuntimeEnvironment.getApplication()
+        val confirm = android.content.Intent("android.content.pm.action.CONFIRM_INSTALL")
+        val opened = mutableListOf<android.content.Intent>()
+        Updater.onConfirm = { opened += it }
+        try {
+            Updater.confirm(app, confirm)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals(listOf(confirm), opened)
+            // Receiver-in kontekstindən açılmayıb (Xiaomi onu bloklayır)
+            assertNull(org.robolectric.Shadows.shadowOf(app).nextStartedActivity)
+        } finally {
+            Updater.onConfirm = null
+        }
+        // Activity yoxdursa köhnə üsul: tətbiqin kontekstindən
+        Updater.confirm(app, confirm)
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        assertEquals("android.content.pm.action.CONFIRM_INSTALL", org.robolectric.Shadows.shadowOf(app).nextStartedActivity.action)
+    }
+
+    @Test
+    fun failed_install_offers_the_browser_link() {
+        assertEquals("https://alfapos.app/release/s", Updater.publicLink("owner"))
+        assertEquals("https://alfapos.app/release/o", Updater.publicLink("waiter"))
+        val flow = UpdateFlow(updater("owner"), "1.1.1", kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined))
+        try {
+            Updater.report("Quraşdırma ləğv edildi.")
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            assertEquals("Quraşdırma ləğv edildi.", flow.message)
+            assertTrue(flow.offerBrowser)
+            flow.openInBrowser()
+            val opened = org.robolectric.Shadows.shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity
+            assertEquals("https://alfapos.app/release/s", opened.dataString)
+            assertNull(flow.message)
+            assertFalse(flow.offerBrowser)
+        } finally {
+            flow.close()
+        }
+    }
+
+    @Test
     fun install_without_download_is_refused() {
         val file = apk("apk-bytes")
         try {
