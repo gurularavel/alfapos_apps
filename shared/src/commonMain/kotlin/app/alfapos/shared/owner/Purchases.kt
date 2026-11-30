@@ -111,11 +111,15 @@ class PurchaseApi(private val api: ApiClient) {
  */
 class DraftStore(private val store: KeyValueStore?) {
 
-    /** Saxlanmış səbət; yoxdursa (və ya oxunmursa) yeni açarla boş səbət. */
-    fun load(): PurchaseDraft {
+    /**
+     * Saxlanmış səbət; yoxdursa (və ya oxunmursa) yeni açarla boş səbət. Səbət başqa sahibindirsə ([ownerId] fərqlidir)
+     * atılır: eyni telefonda başqa adam daxil olanda köhnənin səbətini görmür.
+     */
+    fun load(ownerId: Long = 0): PurchaseDraft {
         val saved = store?.get(KEY) ?: return fresh()
         return try {
             val json = J.parse(saved)
+            if (json["owner"].long != ownerId) return clear()
             val key = json["key"].str?.takeIf { it.length >= 8 } ?: return fresh()
             PurchaseDraft(
                 key,
@@ -128,11 +132,12 @@ class DraftStore(private val store: KeyValueStore?) {
         }
     }
 
-    fun save(draft: PurchaseDraft) {
+    fun save(draft: PurchaseDraft, ownerId: Long = 0) {
         store?.set(
             KEY,
             J.stringify(
                 mapOf(
+                    "owner" to ownerId,
                     "key" to draft.key,
                     "lines" to draft.lines.map {
                         mapOf("item_id" to it.itemId, "name" to it.name, "unit" to it.unit, "quantity" to it.quantity, "price" to it.price)
@@ -148,10 +153,13 @@ class DraftStore(private val store: KeyValueStore?) {
         return fresh()
     }
 
-    private fun fresh() = PurchaseDraft(newKey(), emptyList())
+    private fun fresh() = blank()
 
     companion object {
         const val KEY = "purchase_draft"
+
+        /** Saxlanmayan boş səbət (giriş yoxdur / başqa sahibin səbəti atılıb). */
+        fun blank() = PurchaseDraft(newKey(), emptyList())
 
         /** Təsadüfi 32 hex simvol (server 8–64 simvol istəyir). */
         fun newKey(): String = Random.nextBytes(16).joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }

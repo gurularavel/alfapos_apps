@@ -54,7 +54,6 @@ class OwnerAuth(
     fun forget() {
         api.clearSession()
         api.sessionStore?.set(OWNER_KEY, null)
-        api.sessionStore?.set(DraftStore.KEY, null)
     }
 
     private fun owner(result: J): Owner {
@@ -76,6 +75,8 @@ class OwnerAuth(
         } catch (_: Exception) {
             // Server əlçatmazdırsa da yerli sessiya bağlanır
         }
+        // Açıq çıxış: bitməmiş bazarlıq səbəti də silinir (sessiya bitəndə qalır)
+        api.sessionStore?.set(DraftStore.KEY, null)
         forget()
     }
 

@@ -29,6 +29,8 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
@@ -78,6 +80,8 @@ class OwnerScreensTest {
     @Volatile private var expired = false
     @Volatile private var wrongPassword = false
     @Volatile private var purchaseFails = false
+    @Volatile private var loginId = 3
+    @Volatile private var purchaseGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
     private val purchaseBodies = java.util.Collections.synchronizedList(mutableListOf<String>())
 
     private val engine = MockEngine { request ->
@@ -87,7 +91,7 @@ class OwnerScreensTest {
                 respond("""{"message":"x","errors":{"email":["Email və ya parol yanlışdır."]}}""", HttpStatusCode.UnprocessableEntity, json)
             } else {
                 respond(
-                    """{"user":{"id":3,"name":"Rəşad","role":"admin","scopes":[]},"shop":"Dükan"}""", HttpStatusCode.OK,
+                    """{"user":{"id":$loginId,"name":"Rəşad","role":"admin","scopes":[]},"shop":"Dükan"}""", HttpStatusCode.OK,
                     headersOf(HttpHeaders.ContentType to listOf("application/json"), HttpHeaders.SetCookie to listOf("alfapos_session=s3ss10n; expires=Wed, 01 Jan 2031 00:00:00 GMT; path=/; secure; httponly")),
                 )
             }
@@ -106,6 +110,7 @@ class OwnerScreensTest {
             "/native/owner/purchase-form" -> respond(PURCHASE_FORM, HttpStatusCode.OK, json)
             "/native/owner/purchases" -> {
                 purchaseBodies += (request.body as TextContent).text
+                purchaseGate?.await()
                 if (purchaseFails) {
                     respond("""{"message":"x","errors":{"account_id":["Hansı balansdan ödənildiyini seçin."]}}""", HttpStatusCode.UnprocessableEntity, json)
                 } else {
@@ -390,6 +395,68 @@ class OwnerScreensTest {
         runBlocking { state.purchase.submit(1, null, "") }
         assertEquals(2, purchaseBodies.count { it.contains("\"key\":\"$key\"") })
         assertTrue(state.purchase.draft.lines.isEmpty())
+    }
+
+    private fun signInAgain(state: OwnerState) {
+        compose.onNodeWithTag("login_password").performTextInput("gizli123")
+        compose.onNodeWithTag("login_submit").performClick()
+        settle { state.screen == OwnerScreen.Main }
+    }
+
+    @Test
+    fun session_expiry_keeps_the_basket_for_the_same_owner() {
+        val state = loggedIn()
+        state.purchase.add(DraftLine(5, "Un", "kg", 2.0, 22.8))
+        val before = state.purchase.draft
+        expired = true
+        compose.onNodeWithTag("today_refresh").performClick()
+        settle { state.screen == OwnerScreen.Login }
+        assertTrue(session.get("purchase_draft") != null)
+
+        expired = false
+        signInAgain(state)
+        assertEquals(before, state.purchase.draft)
+        // Tətbiq bağlanıb açılsa da qalır
+        assertEquals(before, newState().purchase.draft)
+    }
+
+    @Test
+    fun another_owner_does_not_inherit_the_basket() {
+        val state = loggedIn()
+        state.purchase.add(DraftLine(5, "Un", "kg", 2.0, 22.8))
+        val before = state.purchase.draft
+        expired = true
+        compose.onNodeWithTag("today_refresh").performClick()
+        settle { state.screen == OwnerScreen.Login }
+
+        expired = false
+        loginId = 4
+        signInAgain(state)
+        assertTrue(state.purchase.draft.lines.isEmpty())
+        assertNotEquals(before.key, state.purchase.draft.key)
+        assertEquals(null, session.get("purchase_draft"))
+    }
+
+    @Test
+    fun basket_is_frozen_while_submitting() {
+        val state = loggedIn()
+        open("Bazarlıq")
+        settle { state.purchase.form != null }
+        state.purchase.add(DraftLine(5, "Un", "kg", 2.0, 22.8))
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        purchaseGate = gate
+        runBlocking {
+            val job = launch { state.purchase.submit(1, null, "") }
+            while (!state.purchase.submitting) yield()
+            state.purchase.add(DraftLine(null, "Limon", "kg", 1.0, 4.0))
+            state.purchase.update(0, 9.0, 9.0)
+            state.purchase.remove(0)
+            assertEquals(listOf(DraftLine(5, "Un", "kg", 2.0, 22.8)), state.purchase.draft.lines)
+            gate.complete(Unit)
+            job.join()
+        }
+        assertTrue(state.purchase.draft.lines.isEmpty())
+        assertEquals(1, purchaseBodies.size)
     }
 
     @Test

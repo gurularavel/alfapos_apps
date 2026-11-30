@@ -2,18 +2,18 @@ package app.alfapos.shared.owner.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,12 +27,10 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
-
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,8 +66,8 @@ import app.alfapos.shared.ui.PhoneIcon
 import app.alfapos.shared.ui.PrimaryButton
 import app.alfapos.shared.ui.SecondaryButton
 import app.alfapos.shared.ui.money
-import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
+import kotlinx.coroutines.launch
 
 /** Manatla pul (serverin ondalık məbləği): 45.6 → "45.60 ₼". */
 internal fun cash(value: Double): String = money((value * 100).roundToLong())
@@ -85,7 +83,9 @@ class PurchaseModel(private val owner: OwnerState) {
     var form: PurchaseForm? by mutableStateOf(null)
         private set
 
-    var draft: PurchaseDraft by mutableStateOf(drafts.load())
+    private var ownerId: Long = owner.owner?.id ?: 0
+
+    var draft: PurchaseDraft by mutableStateOf(if (owner.owner != null) drafts.load(ownerId) else DraftStore.blank())
         private set
 
     /** Axtarış sahəsi. */
@@ -102,24 +102,48 @@ class PurchaseModel(private val owner: OwnerState) {
         form = owner.guarded { api.form() } ?: return
     }
 
+    /** Giriş edən sahibin səbəti: sessiya bitəndə yaddaşda qalır, eyni sahib yenidən girəndə qaytarılır, başqası görmür. */
+    fun adopt(ownerId: Long) {
+        this.ownerId = ownerId
+        draft = drafts.load(ownerId)
+    }
+
+    /** Göndəriş gedəndə səbət dəyişmir: yazılan şey ilə qalan şey fərqlənməsin. */
     fun add(line: DraftLine) {
+        if (submitting) return
         notice = null
         change(draft.copy(lines = draft.lines + line))
     }
 
     fun update(index: Int, quantity: Double, price: Double) {
-        if (index !in draft.lines.indices) return
+        if (submitting || index !in draft.lines.indices) return
         change(draft.copy(lines = draft.lines.mapIndexed { i, line -> if (i == index) line.copy(quantity = quantity, price = price) else line }))
     }
 
     fun remove(index: Int) {
-        if (index !in draft.lines.indices) return
+        if (submitting || index !in draft.lines.indices) return
         change(draft.copy(lines = draft.lines.filterIndexed { i, _ -> i != index }))
     }
 
     private fun change(next: PurchaseDraft) {
         draft = next
-        drafts.save(next)
+        drafts.save(next, ownerId)
+    }
+
+    /** Açıq vərəq (mal, dəyişmə, yeni mal, "Yaz"); sistem "Geri"si əvvəlcə onu bağlayır. */
+    var picked: PurchaseItem? by mutableStateOf(null)
+    var editing: Int? by mutableStateOf(null)
+    var creating: Boolean by mutableStateOf(false)
+    var saving: Boolean by mutableStateOf(false)
+
+    /** Açıq vərəq varsa bağlayır və true qaytarır. */
+    fun closeSheet(): Boolean {
+        val open = picked != null || editing != null || creating || saving
+        picked = null
+        editing = null
+        creating = false
+        saving = false
+        return open
     }
 
     /**
@@ -137,19 +161,25 @@ class PurchaseModel(private val owner: OwnerState) {
                 is PurchaseResult.Saved -> "Bazarlıq yazıldı: ${cash(result.total)}"
                 PurchaseResult.Queued -> "Kassaya göndərildi — kassa açıq olanda yazılacaq"
             }
-            draft = drafts.clear()
+            // Yalnız göndərilən şey qalıbsa təmizlənir
+            if (draft == sending) draft = drafts.clear()
             load()
         } finally {
             submitting = false
         }
     }
 
-    /** Çıxışda: yaddaşdakı vəziyyət silinir (saxlanmış səbəti [app.alfapos.shared.owner.OwnerAuth.forget] silir). */
+    /**
+     * Sessiya bitəndə / çıxışda: ekran vəziyyəti boşalır. Saxlanmış səbət toxunulmur (sessiya bitəndə itməməlidir);
+     * onu yalnız açıq çıxış ([app.alfapos.shared.owner.OwnerAuth.logout]) silir.
+     */
     fun reset() {
         form = null
         search = ""
         notice = null
-        draft = drafts.load()
+        ownerId = 0
+        closeSheet()
+        draft = DraftStore.blank()
     }
 }
 
@@ -157,107 +187,102 @@ class PurchaseModel(private val owner: OwnerState) {
 fun PurchaseScreen(state: OwnerState) {
     val model = state.purchase
     val scope = rememberCoroutineScope()
-    var picked: PurchaseItem? by remember { mutableStateOf(null) }
-    var editing: Int? by remember { mutableStateOf(null) }
-    var creating by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { if (model.form == null) model.load() }
 
     val form = model.form
     val lines = model.draft.lines
     Box(Modifier.fillMaxSize()) {
-    Column(Modifier.fillMaxSize()) {
-        PhoneHeader("Bazarlıq", "Bazarda aldıqlarınızı yazın") {
-            PhoneIcon(Icons.Filled.Refresh, "Yenilə") { if (!state.busy) scope.launch { model.load() } }
-        }
-        model.notice?.let { Banner(it, error = false) }
-        state.error?.let { Banner(it, error = true, onDismiss = state::dismissError) }
-        if (form == null) {
-            Pending(state.busy)
-            return@Column
-        }
-        val query = model.search.trim().lowercase()
-        val shown = if (query.isEmpty()) form.items else form.items.filter { it.name.lowercase().contains(query) }
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        model.search, { model.search = it.take(60) }, Modifier.weight(1f).testTag("purchase_search"),
-                        placeholder = { Text("Mal axtar") }, singleLine = true, shape = RoundedCornerShape(12.dp),
-                        leadingIcon = { Icon(Icons.Filled.Search, null, tint = Palette.Zinc500) }, colors = fieldColors(),
-                    )
-                    SecondaryButton("Yeni mal", Modifier.testTag("purchase_new"), icon = Icons.Filled.Add) { creating = true }
+        Column(Modifier.fillMaxSize()) {
+            PhoneHeader("Bazarlıq", "Bazarda aldıqlarınızı yazın") {
+                PhoneIcon(Icons.Filled.Refresh, "Yenilə") { if (!state.busy) scope.launch { model.load() } }
+            }
+            model.notice?.let { Banner(it, error = false) }
+            state.error?.let { Banner(it, error = true, onDismiss = state::dismissError) }
+            if (form == null) {
+                Pending(state.busy)
+                return@Column
+            }
+            val query = model.search.trim().lowercase()
+            val shown = if (query.isEmpty()) form.items else form.items.filter { it.name.lowercase().contains(query) }
+            LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            model.search, { model.search = it.take(60) }, Modifier.weight(1f).testTag("purchase_search"),
+                            placeholder = { Text("Mal axtar") }, singleLine = true, shape = RoundedCornerShape(12.dp),
+                            leadingIcon = { Icon(Icons.Filled.Search, null, tint = Palette.Zinc500) }, colors = fieldColors(),
+                        )
+                        SecondaryButton("Yeni mal", Modifier.testTag("purchase_new"), icon = Icons.Filled.Add, enabled = !model.submitting) { if (!model.submitting) model.creating = true }
+                    }
                 }
-            }
-            if (lines.isNotEmpty()) {
-                item { SectionTitle("Səbət") }
-                itemsIndexed(lines) { index, line -> BasketCard(line, form, index, onEdit = { editing = index }, onRemove = { model.remove(index) }) }
-            }
-            item { SectionTitle("Mallar") }
-            items(shown, key = { it.id }) { item -> ItemRow(item) { picked = item } }
-            if (shown.isEmpty()) item { Empty(if (query.isEmpty()) "Mal siyahısı boşdur. \"Yeni mal\" ilə əlavə edin." else "Mal tapılmadı. \"Yeni mal\" ilə əlavə edin.") }
-            if (lines.isEmpty() && form.recent.isNotEmpty()) {
-                item { SectionTitle("Son bazarlıqlar") }
-                items(form.recent, key = { "recent${it.id}" }) { r ->
-                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).padding(12.dp).testTag("purchase_recent")) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(r.lines.ifEmpty { "—" }, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(cash(r.total), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Palette.Ink, maxLines = 1)
+                if (lines.isNotEmpty()) {
+                    item { SectionTitle("Səbət") }
+                    itemsIndexed(lines) { index, line -> BasketCard(line, form, index, onEdit = { if (!model.submitting) model.editing = index }, onRemove = { model.remove(index) }) }
+                }
+                item { SectionTitle("Mallar") }
+                items(shown, key = { it.id }) { item -> ItemRow(item) { if (!model.submitting) model.picked = item } }
+                if (shown.isEmpty()) item { Empty(if (query.isEmpty()) "Mal siyahısı boşdur. \"Yeni mal\" ilə əlavə edin." else "Mal tapılmadı. \"Yeni mal\" ilə əlavə edin.") }
+                if (lines.isEmpty() && form.recent.isNotEmpty()) {
+                    item { SectionTitle("Son bazarlıqlar") }
+                    items(form.recent, key = { "recent${it.id}" }) { r ->
+                        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White).padding(12.dp).testTag("purchase_recent")) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(r.lines.ifEmpty { "—" }, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Palette.Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(cash(r.total), fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Palette.Ink, maxLines = 1)
+                            }
+                            Text("${r.date} · ${r.paid}", fontSize = 13.sp, color = Palette.Zinc500, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        Text("${r.date} · ${r.paid}", fontSize = 13.sp, color = Palette.Zinc500, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
-        }
-        if (lines.isNotEmpty()) {
-            Row(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Cəmi", fontSize = 13.sp, color = Palette.Zinc500)
-                    Text(cash(model.draft.total), Modifier.testTag("purchase_total"), fontSize = 22.sp, fontWeight = FontWeight.Black, color = Palette.Ink)
+            if (lines.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().background(Color.White).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Cəmi", fontSize = 13.sp, color = Palette.Zinc500)
+                        Text(cash(model.draft.total), Modifier.testTag("purchase_total"), fontSize = 22.sp, fontWeight = FontWeight.Black, color = Palette.Ink)
+                    }
+                    PrimaryButton("Yaz", Modifier.testTag("purchase_save"), enabled = !model.submitting && !state.busy) { model.saving = true }
                 }
-                PrimaryButton("Yaz", Modifier.testTag("purchase_save"), enabled = !model.submitting && !state.busy) { saving = true }
             }
         }
-
-    }
-    if (form != null) {
-        picked?.let { item ->
-            LineDialog(
-                title = item.name, unitLabel = item.unitLabel, quantity = null, price = item.price, confirm = "Əlavə et",
-                onDismiss = { picked = null },
-            ) { q, p ->
-                picked = null
-                model.add(DraftLine(item.id, item.name, item.unit, q, p))
-            }
-        }
-        editing?.let { index ->
-            val line = lines.getOrNull(index)
-            if (line == null) {
-                editing = null
-            } else {
+        if (form != null) {
+            model.picked?.let { item ->
                 LineDialog(
-                    title = line.name, unitLabel = form.units[line.unit] ?: line.unit, quantity = line.quantity, price = line.price,
-                    confirm = "Yadda saxla", onDismiss = { editing = null },
+                    title = item.name, unitLabel = item.unitLabel, quantity = null, price = item.price, confirm = "Əlavə et",
+                    onDismiss = { model.picked = null },
                 ) { q, p ->
-                    editing = null
-                    model.update(index, q, p)
+                    model.picked = null
+                    model.add(DraftLine(item.id, item.name, item.unit, q, p))
+                }
+            }
+            model.editing?.let { index ->
+                val line = lines.getOrNull(index)
+                if (line == null) {
+                    model.editing = null
+                } else {
+                    LineDialog(
+                        title = line.name, unitLabel = form.units[line.unit] ?: line.unit, quantity = line.quantity, price = line.price,
+                        confirm = "Yadda saxla", onDismiss = { model.editing = null },
+                    ) { q, p ->
+                        model.editing = null
+                        model.update(index, q, p)
+                    }
+                }
+            }
+            if (model.creating) {
+                NewItemDialog(form, onDismiss = { model.creating = false }) { line ->
+                    model.creating = false
+                    model.search = ""
+                    model.add(line)
+                }
+            }
+            if (model.saving) {
+                SaveDialog(form, model.draft.total, onDismiss = { model.saving = false }) { accountId, supplierId, notes ->
+                    model.saving = false
+                    scope.launch { model.submit(accountId, supplierId, notes) }
                 }
             }
         }
-        if (creating) {
-            NewItemDialog(form, onDismiss = { creating = false }) { line ->
-                creating = false
-                model.search = ""
-                model.add(line)
-            }
-        }
-        if (saving) {
-            SaveDialog(form, model.draft.total, onDismiss = { saving = false }) { accountId, supplierId, notes ->
-                saving = false
-                scope.launch { model.submit(accountId, supplierId, notes) }
-            }
-        }
-    }
     }
 }
 

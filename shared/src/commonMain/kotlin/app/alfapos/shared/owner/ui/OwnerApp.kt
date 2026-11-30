@@ -157,6 +157,7 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
         val signedIn = guarded { auth.login(email, password) } ?: return
         email = email.trim()
         owner = signedIn
+        purchase.adopt(signedIn.id)
         tab = tabs.firstOrNull() ?: OwnerTab.Reports
         // "Bu gün" ekranı açılanda özü yükləyir: giriş ekranının coroutine-i ekran dəyişəndə ləğv olunur
         screen = OwnerScreen.Main
@@ -185,6 +186,7 @@ class OwnerState(private val auth: OwnerAuth, val appVersion: String = "1.0.0") 
         return when (tab) {
             OwnerTab.Reports -> reports.close()
             OwnerTab.Invoices -> invoices.closeDetail()
+            OwnerTab.Purchase -> purchase.closeSheet()
             else -> false
         }
     }
