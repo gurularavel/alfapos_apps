@@ -3,7 +3,6 @@ package app.alfapos.shared.print
 import app.alfapos.shared.net.Sockets
 import io.ktor.network.sockets.aSocket
 import io.ktor.network.sockets.openWriteChannel
-import io.ktor.utils.io.flushAndClose
 import io.ktor.utils.io.writeFully
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.IO
@@ -41,14 +40,16 @@ private object IosNetworkPrinter : DocPrinter {
         }
     }
 
-    private suspend fun send(target: Pair<String, Int>, bytes: ByteArray) = withContext(Dispatchers.IO) {
+    private suspend fun send(target: Pair<String, Int>, bytes: ByteArray): Unit = withContext(Dispatchers.IO) {
         val socket = withTimeout(4000) { aSocket(Sockets.selector).tcp().connect(target.first, target.second) }
-        socket.use {
+        try {
             withTimeout(10000) {
-                val channel = it.openWriteChannel(autoFlush = false)
+                val channel = socket.openWriteChannel(autoFlush = false)
                 channel.writeFully(bytes)
                 channel.flushAndClose()
             }
+        } finally {
+            socket.close()
         }
     }
 }
