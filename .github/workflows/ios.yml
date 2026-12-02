@@ -9,7 +9,7 @@ on:
 jobs:
   simulator:
     # iOS yalnız macOS-da yığılır; imza və TestFlight Apple hesabı açılanda (APPLE_* secret-ləri) əlavə olunacaq
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4

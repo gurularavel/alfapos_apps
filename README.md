@@ -115,6 +115,6 @@ cd iosApp && xcodegen generate && open AlfaPOS.xcodeproj
   Hər target yığılmazdan əvvəl `./gradlew :shared:embedAndSignAppleFrameworkForXcode -Palfapos.ios=true` işləyir (JDK 17 lazımdır).
 - Versiya `iosApp/project.yml`-də `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION`-dur. Yeniləmə App Store / TestFlight-dandır,
   tətbiqdaxili yeniləmə iOS-da yoxdur.
-- CI: `.github/workflows/ios.yml` (macos-14) ortaq testləri iOS simulatorda işlədir və hər iki tətbiqi simulator üçün yığır.
+- CI: `.github/workflows/ios.yml` (macos-15) ortaq testləri iOS simulatorda işlədir və hər iki tətbiqi simulator üçün yığır.
   İmza və TestFlight Apple Developer hesabı açılanda əlavə olunacaq.
 - Windows-da `-Palfapos.ios=true` ilə yalnız ortaq kodun metadata yığması yoxlanır (`:shared:compileCommonMainKotlinMetadata`).
