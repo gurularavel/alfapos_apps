@@ -13,9 +13,16 @@ kotlin {
         }
     }
 
-    if (findProperty("alfapos.ios") == "true") {
-        iosArm64()
-        iosSimulatorArm64()
+    // iOS yalnız macOS-da yığılır (CI: .github/workflows/ios.yml); Windows-da `-Palfapos.ios=true` verilmir
+    val ios = findProperty("alfapos.ios") == "true"
+    if (ios) {
+        listOf(iosArm64(), iosSimulatorArm64()).forEach { target ->
+            target.binaries.framework {
+                // Hər iki iOS tətbiqi (Ofisiant, Sahib) eyni çərçivəni bağlayır: WaiterViewController / OwnerViewController
+                baseName = "AlfaShared"
+                isStatic = true
+            }
+        }
     }
 
     sourceSets {
@@ -37,6 +44,13 @@ kotlin {
             implementation("androidx.core:core:1.15.0")
             // Sahib tətbiqinin sessiya cookie-ləri şifrələnmiş saxlanır (Android Keystore)
             implementation("androidx.security:security-crypto:1.0.0")
+        }
+        if (ios) {
+            iosMain.dependencies {
+                implementation("io.ktor:ktor-client-darwin:3.0.3")
+                // Printerə xam TCP (9100): Android-də java.net.Socket, iOS-da Ktor socket
+                implementation("io.ktor:ktor-network:3.0.3")
+            }
         }
         commonTest.dependencies {
             implementation(kotlin("test"))

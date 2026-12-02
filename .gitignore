@@ -14,3 +14,10 @@ dist/
 keystore.properties
 *.jks
 *.keystore
+
+# iOS: Xcode layihəsi iosApp/project.yml-dən yaranır (xcodegen)
+iosApp/*.xcodeproj/
+iosApp/Waiter/Info.plist
+iosApp/Owner/Info.plist
+xcuserdata/
+DerivedData/

@@ -1,0 +1,71 @@
+# Xcode layihəsi buradan yaranır (repoda .xcodeproj saxlanmır): `brew install xcodegen && xcodegen generate`
+name: AlfaPOS
+options:
+  bundleIdPrefix: app.alfapos
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    # Kotlin çərçivəsini embedAndSignAppleFrameworkForXcode bura qoyur
+    FRAMEWORK_SEARCH_PATHS: "$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)"
+    OTHER_LDFLAGS: ["$(inherited)", "-framework", "AlfaShared"]
+
+targetTemplates:
+  AlfaApp:
+    type: application
+    platform: iOS
+    preBuildScripts:
+      - name: Kotlin (shared)
+        basedOnDependencyAnalysis: false
+        script: |
+          cd "$SRCROOT/.."
+          ./gradlew :shared:embedAndSignAppleFrameworkForXcode -Palfapos.ios=true
+    scheme: {}
+
+targets:
+  Waiter:
+    templates: [AlfaApp]
+    sources: [Waiter]
+    settings:
+      base:
+        PRODUCT_NAME: Waiter
+        PRODUCT_BUNDLE_IDENTIFIER: app.alfapos.waiter
+        MARKETING_VERSION: "1.0.4"
+        CURRENT_PROJECT_VERSION: "5"
+    info:
+      path: Waiter/Info.plist
+      properties:
+        CFBundleDisplayName: Ofisiant
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        CADisableMinimumFrameDurationOnPhone: true
+        ITSAppUsesNonExemptEncryption: false
+        # Windows kassa (hub) və çek printerləri yerli şəbəkədədir (http, port 9100)
+        NSLocalNetworkUsageDescription: Restoranın kassasına və çek printerlərinə yerli şəbəkədən qoşulmaq üçün.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+
+  Owner:
+    templates: [AlfaApp]
+    sources: [Owner]
+    settings:
+      base:
+        PRODUCT_NAME: Owner
+        PRODUCT_BUNDLE_IDENTIFIER: app.alfapos.owner
+        MARKETING_VERSION: "1.1.2"
+        CURRENT_PROJECT_VERSION: "1"
+    info:
+      path: Owner/Info.plist
+      properties:
+        CFBundleDisplayName: Sahib
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        CADisableMinimumFrameDurationOnPhone: true
+        ITSAppUsesNonExemptEncryption: false
